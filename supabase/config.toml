@@ -28,6 +28,10 @@ verify_jwt = false
 [functions.stripe-booking-card-webhook]
 verify_jwt = false
 
+# Called by pg_cron; only drains the LogiFlow queue (no input read, no data returned).
+[functions.logiflow-sync]
+verify_jwt = false
+
 # Admin → Utenti → Crea nuovo utente. Caller must be a signed-in admin.
 [functions.admin-create-user]
 verify_jwt = true
