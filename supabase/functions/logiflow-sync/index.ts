@@ -4,7 +4,8 @@ import { createClient } from 'npm:@supabase/supabase-js@2';
 
 const LOGIFLOW_URL = 'https://qblqwlponnpqragrkncl.supabase.co/functions/v1/import-app-customer';
 const BATCH = 200;
-const MAX_BATCHES_PER_RUN = 5;
+// ~23s per gruppo da LogiFlow: 3 gruppi stanno dentro il giro da 2 minuti senza sovrapporsi.
+const MAX_BATCHES_PER_RUN = 3;
 
 type Row = {
   user_id: string;
