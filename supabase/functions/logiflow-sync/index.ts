@@ -17,7 +17,9 @@ type Row = {
 };
 
 function splitName(full: string) {
-  const parts = full.trim().split(/\s+/);
+  const clean = full.trim();
+  if (!clean || clean.toUpperCase() === 'N/A') return { nome: '', cognome: '' };
+  const parts = clean.split(/\s+/);
   return { nome: parts[0] ?? '', cognome: parts.slice(1).join(' ') };
 }
 
@@ -82,7 +84,7 @@ Deno.serve(async () => {
       await supabase.from('logiflow_customer_sync')
         .update({ pending: false, last_error: 'profilo non trovato' }).in('user_id', missing);
     }
-    const clienti = (rows as Row[]).filter((r) => r.full_name && r.phone).map(toPayload);
+    const clienti = (rows as Row[]).filter((r) => r.phone && r.phone.replace(/\D/g, '').length > 0).map(toPayload);
     const sentIds = clienti.map((c) => c.app_user_id as string);
     if (clienti.length === 0) continue;
 
@@ -104,7 +106,7 @@ Deno.serve(async () => {
     const ok = status >= 200 && status < 300;
 
     await supabase.from('logiflow_sync_runs').insert({
-      batch_size: clienti.length, http_status: status || null, ok, response: text.slice(0, 8000),
+      batch_size: clienti.length, http_status: status || null, ok, response: text.slice(0, 200000),
     });
 
     if (ok) {
