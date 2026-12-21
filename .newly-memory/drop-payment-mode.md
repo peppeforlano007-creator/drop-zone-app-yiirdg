@@ -9,3 +9,4 @@ drops.payment_mode: 'cod' (default) | 'card' | 'both'. SQL card_checkout_mode(us
 Forced update (2.8.17+): app_settings min_app_version_ios / _android ('' = off), store_url_*; UpdateGate in _layout(.native).tsx, editable in Admin → Impostazioni. Versions before 2.8.17 cannot be forced.
 **Why:** the owner wants to pick payment per drop and push users onto new versions.
 **How to apply:** set the minimum only once the version is live in BOTH stores. Before the first real card-only drop: written OK + a real test. 2.8.17 is not published yet (21/12).
+Update 21/12: the owner gave the written OK to use the card flow on real drops without further tests (the first card drop will be in a small city with few orders, and they'll check the real takings on Stripe before a big city). Live keys and webhook are present, mode live, no open attempts. live_open is still false (no OK for that).
