@@ -9,3 +9,4 @@
 - [LogiFlow sync](logiflow-sync.md): server-side customer queue → LogiFlow, waiting on LOGIFLOW_IMPORT_KEY
 - [Drop completion](drop-completion.md): SQL finalize in batches + 5-min cron; Andria repaired 21/12 (net €18,164.24)
 - [Supplier image links](supplier-image-links.md): Amazon page links in immagini_aggiuntive caused blank photos; filtered
+- [Drop payment mode](drop-payment-mode.md): cod/card/both per drop + forced update gate, 2.8.17 not published
