@@ -37,6 +37,10 @@ verify_jwt = false
 [functions.capture-drop-payments]
 verify_jwt = false
 
+# Opened from a browser link; authorized by an expiring, limited-use token in drop_export_links.
+[functions.export-drop-excel]
+verify_jwt = false
+
 # Admin → Utenti → Crea nuovo utente. Caller must be a signed-in admin.
 [functions.admin-create-user]
 verify_jwt = true
