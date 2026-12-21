@@ -32,6 +32,11 @@ verify_jwt = false
 [functions.logiflow-sync]
 verify_jwt = false
 
+# Called by pg_cron and the admin app. Finishing an expired drop is open (idempotent);
+# closing an active drop early requires an admin (Auth.getUser + is_admin()).
+[functions.capture-drop-payments]
+verify_jwt = false
+
 # Admin → Utenti → Crea nuovo utente. Caller must be a signed-in admin.
 [functions.admin-create-user]
 verify_jwt = true

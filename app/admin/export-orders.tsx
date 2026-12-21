@@ -225,11 +225,29 @@ export default function ExportOrdersScreen() {
 
       // Get all bookings for this drop with status 'confirmed' or 'completed'
       console.log('[ExportOrders] Loading bookings for drop:', drop.id);
-      const { data: bookings, error: bookingsError } = await supabase
+      // Paged: the server returns at most 1000 rows per request.
+      const bookings: any[] = [];
+      let bookingsError: { message: string } | null = null;
+      for (let from = 0; ; from += 1000) {
+        const { data: page, error } = await supabase
+          .from('bookings')
+          .select('id, product_id, original_price, final_price, user_id, selected_size, selected_color, discount_percentage, loyalty_discount, pickup_point_id')
+          .eq('drop_id', drop.id)
+          .in('status', ['confirmed', 'completed'])
+          .order('created_at')
+          .order('id')
+          .range(from, from + 999);
+        if (error) { bookingsError = error; break; }
+        bookings.push(...(page ?? []));
+        if (!page || page.length < 1000) break;
+      }
+
+      // Bookings still waiting for confirmation: the export would be incomplete.
+      const { count: unconfirmedCount } = await supabase
         .from('bookings')
-        .select('id, product_id, original_price, final_price, user_id, selected_size, selected_color, discount_percentage, loyalty_discount, pickup_point_id')
+        .select('id', { count: 'exact', head: true })
         .eq('drop_id', drop.id)
-        .in('status', ['confirmed', 'completed']);
+        .eq('status', 'active');
 
       if (bookingsError) {
         console.error('Error loading bookings:', bookingsError);
@@ -247,22 +265,30 @@ export default function ExportOrdersScreen() {
       // Get product details
       const productIds = [...new Set(bookings.map(b => b.product_id))];
       console.log('[ExportOrders] Loading product details for', productIds.length, 'products');
-      const { data: productsData, error: productsError } = await supabase
-        .from('products')
-        .select('id, name, lot, available_sizes, available_colors, sku, description, image_url, additional_images, original_price, condition, category, brand')
-        .in('id', productIds);
-
-      if (productsError) {
-        console.error('Error loading products:', productsError);
+      // In groups, so the request URL stays short on large drops.
+      const productsData: any[] = [];
+      for (let i = 0; i < productIds.length; i += 150) {
+        const { data: chunk, error: productsError } = await supabase
+          .from('products')
+          .select('id, name, lot, available_sizes, available_colors, sku, description, image_url, additional_images, original_price, condition, category, brand')
+          .in('id', productIds.slice(i, i + 150));
+        if (productsError) console.error('Error loading products:', productsError);
+        productsData.push(...(chunk ?? []));
       }
 
       // Get user details
       const userIds = [...new Set(bookings.map(b => b.user_id))];
       console.log('[ExportOrders] Loading profiles for', userIds.length, 'users');
-      const { data: usersData, error: usersError } = await supabase
-        .from('profiles')
-        .select('user_id, full_name, phone, email, pickup_point_id')
-        .in('user_id', userIds);
+      const usersData: any[] = [];
+      let usersError: { message: string; code?: string } | null = null;
+      for (let i = 0; i < userIds.length; i += 150) {
+        const { data: chunk, error } = await supabase
+          .from('profiles')
+          .select('user_id, full_name, phone, email, pickup_point_id')
+          .in('user_id', userIds.slice(i, i + 150));
+        if (error) usersError = error;
+        usersData.push(...(chunk ?? []));
+      }
 
       if (usersError) {
         console.error('[ExportOrders] Error loading user profiles:', usersError.message, usersError.code);
@@ -377,7 +403,7 @@ export default function ExportOrdersScreen() {
       utils.book_append_sheet(workbook, worksheet, 'Ordini');
 
       // Add summary sheet
-      const totalValue = ordersArray.reduce((sum, order) => sum + order.final_price, 0);
+      const totalValue = ordersArray.reduce((sum, order) => sum + Number(order.original_price), 0);
       const totalNetValue = ordersArray.reduce((sum, order) => sum + order.net_price, 0);
       const totalItems = ordersArray.reduce((sum, order) => sum + order.quantity, 0);
 
@@ -388,7 +414,11 @@ export default function ExportOrdersScreen() {
       // Use completed_at if available, otherwise use updated_at
       const completionDate = drop.completed_at || drop.updated_at;
 
+      const pendingCount = unconfirmedCount ?? 0;
       const summaryData = [
+        ...(pendingCount > 0
+          ? [{ 'Campo': '⚠️ ATTENZIONE', 'Valore': `${pendingCount} prenotazioni non ancora confermate: questo file è incompleto. Riesporta tra qualche minuto.` }]
+          : []),
         { 'Campo': 'Drop', 'Valore': drop.name },
         { 'Campo': 'Fornitore', 'Valore': supplierProfile?.full_name || 'N/A' },
         { 'Campo': 'Email Fornitore', 'Valore': supplierProfile?.email || 'N/A' },
@@ -398,7 +428,8 @@ export default function ExportOrdersScreen() {
         { 'Campo': 'Totale Articoli', 'Valore': totalItems.toString() },
         { 'Campo': 'Prenotazioni con punto da verificare', 'Valore': ordersArray.filter(order => order.pickup_check !== 'OK').length.toString() },
         { 'Campo': 'Nota punti di ritiro', 'Valore': 'La destinazione è quella della prenotazione. La preferenza attuale del cliente non modifica gli ordini precedenti. Nessuna destinazione mancante è stata ricostruita automaticamente.' },
-        { 'Campo': 'Valore Totale', 'Valore': `€${totalValue.toFixed(2)}` },
+        { 'Campo': 'Prenotazioni non ancora confermate', 'Valore': pendingCount.toString() },
+        { 'Campo': 'Valore Totale (lordo, prezzi originali)', 'Valore': `€${totalValue.toFixed(2)}` },
         { 'Campo': 'Valore Netto Totale al Ritiro', 'Valore': `€${totalNetValue.toFixed(2)}` },
       ];
 
