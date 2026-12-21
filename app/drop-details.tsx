@@ -2,7 +2,7 @@ import { trackBooking } from '@/utils/metaAnalytics';
 
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import DropCategorySheet from '@/components/DropCategorySheet';
-import { feedCategories, feedCounter, feedPosition, filterFeed, loadDropFeedProducts } from '@/utils/drop-feed';
+import { feedCategories, feedCounter, feedPosition, filterFeed, loadDropFeedProducts, normalizeSearch, searchFeed } from '@/utils/drop-feed';
 import { canBookAtPickup } from '@/utils/pickup-rules';
 import { loadActiveProfilePickup } from '@/utils/profile-pickup';
 import { mergeStockProduct, StockRemovalQueue } from '@/utils/stock-updates';
@@ -12,7 +12,7 @@ import { IconSymbol } from '@/components/IconSymbol';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { Stack, useLocalSearchParams, router } from 'expo-router';
 import { colors } from '@/styles/commonStyles';
-import { View, Text, StyleSheet, FlatList, Dimensions, Pressable, Alert, Animated, ActivityIndicator, AppState, Platform } from 'react-native';
+import { View, Text, StyleSheet, FlatList, Dimensions, Pressable, Alert, Animated, ActivityIndicator, AppState, Platform, TextInput, Keyboard } from 'react-native';
 import ShareToGroupModal from '@/components/ShareToGroupModal';
 import { useAuth } from '@/contexts/AuthContext';
 import { useDropInterest } from '@/contexts/DropInterestContext';
@@ -132,7 +132,15 @@ export default function DropDetailsScreen() {
   const unfilteredPosition = useRef<{ id: string | null; index: number }>({ id: null, index: 0 });
   const deepLinkHandled = useRef<string | null>(null);
   const categories = useMemo(() => feedCategories(products), [products]);
-  const filteredProducts = useMemo(() => filterFeed(products, selectedCategory), [products, selectedCategory]);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchText, setSearchText] = useState('');
+  const [searchQuery, setSearchQuery] = useState(''); // applied (debounced) query
+  const searchInputRef = useRef<TextInput>(null);
+  const filteredProducts = useMemo(
+    () => searchFeed(filterFeed(products, selectedCategory), searchQuery),
+    [products, selectedCategory, searchQuery],
+  );
+  const isFeedFiltered = selectedCategory !== null || searchQuery !== '';
   const hasUsefulCategories = categories.some(category => category.key !== '') && categories.length > 1;
   const selectedCategoryLabel = selectedCategory === null ? null
     : categories.find(category => category.key === selectedCategory)?.label ?? 'Categoria';
@@ -385,19 +393,47 @@ export default function DropDetailsScreen() {
   };
 
   // One remembered unfiltered position; switching category starts at its first item.
-  const selectCategory = useCallback((key: string | null) => {
-    setShowCategorySheet(false);
-    if (key === selectedCategory) return;
-    if (selectedCategory === null) unfilteredPosition.current = { ...visibleProduct.current };
-    const next = filterFeed(products, key);
-    const index = key === null
+  // Search works the same way: a new filter starts at its first match, and clearing
+  // every filter returns to the article the customer was looking at before.
+  const applyFeedFilter = useCallback((key: string | null, query: string) => {
+    if (key === selectedCategory && query === searchQuery) return false;
+    if (!isFeedFiltered) unfilteredPosition.current = { ...visibleProduct.current };
+    const next = searchFeed(filterFeed(products, key), query);
+    const index = key === null && query === ''
       ? feedPosition(next, unfilteredPosition.current.id, unfilteredPosition.current.index) : 0;
     visibleProduct.current = { id: next[index]?.id ?? null, index };
     setInitialProductIndex(index);
     setCurrentProductIndex(index);
     setSelectedCategory(key);
+    setSearchQuery(query);
+    return true;
+  }, [products, selectedCategory, searchQuery, isFeedFiltered]);
+
+  const selectCategory = useCallback((key: string | null) => {
+    setShowCategorySheet(false);
+    if (applyFeedFilter(key, searchQuery)) Haptics.selectionAsync().catch(() => {});
+  }, [applyFeedFilter, searchQuery]);
+
+  // Apply what is typed after a short pause, so the feed doesn't jump on every letter.
+  useEffect(() => {
+    const query = normalizeSearch(searchText);
+    if (query === searchQuery) return;
+    const timer = setTimeout(() => applyFeedFilter(selectedCategory, query), 250);
+    return () => clearTimeout(timer);
+  }, [searchText, searchQuery, selectedCategory, applyFeedFilter]);
+
+  const openSearch = useCallback(() => {
+    setSearchOpen(true);
     Haptics.selectionAsync().catch(() => {});
-  }, [products, selectedCategory]);
+    setTimeout(() => searchInputRef.current?.focus(), 50);
+  }, []);
+
+  const closeSearch = useCallback(() => {
+    Keyboard.dismiss();
+    setSearchText('');
+    setSearchOpen(false);
+    applyFeedFilter(selectedCategory, '');
+  }, [applyFeedFilter, selectedCategory]);
 
   // Keep the same article visible if earlier items disappear in realtime.
   // If the visible article disappears, use the next surviving page (or the last).
@@ -406,7 +442,7 @@ export default function DropDetailsScreen() {
     let index = feedPosition(filteredProducts, visibleProduct.current.id, visibleProduct.current.index);
     let needsPositioning = index !== visibleProduct.current.index;
     const linkKey = `${dropId}:${scrollToProductId}`;
-    if (scrollToProductId && deepLinkHandled.current !== linkKey && selectedCategory === null) {
+    if (scrollToProductId && deepLinkHandled.current !== linkKey && !isFeedFiltered) {
       const linkedIndex = filteredProducts.findIndex(product => product.id === scrollToProductId);
       if (linkedIndex >= 0) {
         index = linkedIndex;
@@ -422,7 +458,7 @@ export default function DropDetailsScreen() {
       flatListRef.current?.scrollToIndex({ index, animated: false });
     });
     return () => cancelAnimationFrame(frame);
-  }, [dropId, scrollToProductId, filteredProducts, selectedCategory, loading]);
+  }, [dropId, scrollToProductId, filteredProducts, isFeedFiltered, loading]);
 
   const scheduleProductUpdate = useCallback((productId: string, updated: ProductData | null) => {
     if (updated === null) {
@@ -1374,18 +1410,31 @@ export default function DropDetailsScreen() {
       )}
 
       <FlatList
-        key={selectedCategory === null ? 'all' : `category:${selectedCategory}`}
+        key={`${selectedCategory === null ? 'all' : `category:${selectedCategory}`}|${searchQuery}`}
         ref={flatListRef}
         data={filteredProducts}
         initialScrollIndex={filteredProducts.length ? Math.min(initialProductIndex, filteredProducts.length - 1) : undefined}
-        ListEmptyComponent={
+        keyboardShouldPersistTaps="handled"
+        onScrollBeginDrag={Keyboard.dismiss}
+        ListEmptyComponent={searchQuery ? (
+          <View style={[styles.productContainer, styles.loadingContainer]}>
+            <MaterialCommunityIcons name="magnify-close" size={40} color={colors.textSecondary} />
+            <Text style={styles.errorText}>Nessun articolo trovato per “{searchText.trim() || searchQuery}”</Text>
+            <Text style={styles.searchEmptyHint}>
+              {selectedCategory !== null ? 'Prova a cercare in tutte le categorie, o con il nome della marca.' : 'Prova con un\'altra parola o con il nome della marca.'}
+            </Text>
+            <Pressable onPress={selectedCategory !== null ? () => selectCategory(null) : closeSearch} style={styles.backButton} accessibilityRole="button">
+              <Text style={styles.backButtonText}>{selectedCategory !== null ? 'Cerca in tutte le categorie' : 'Cancella ricerca'}</Text>
+            </Pressable>
+          </View>
+        ) : (
           <View style={[styles.productContainer, styles.loadingContainer]}>
             <Text style={styles.errorText}>Nessun articolo in questa categoria</Text>
             <Pressable onPress={() => selectCategory(null)} style={styles.backButton} accessibilityRole="button">
               <Text style={styles.backButtonText}>Mostra tutti gli articoli</Text>
             </Pressable>
           </View>
-        }
+        )}
         renderItem={renderProduct}
         keyExtractor={(item) => item.id}
         pagingEnabled
@@ -1474,6 +1523,13 @@ export default function DropDetailsScreen() {
             <View style={styles.feedCounter} pointerEvents="none">
               <Text style={styles.feedCounterText}>{feedCounter(currentProductIndex, filteredProducts.length)}</Text>
             </View>
+            <View style={styles.feedActions} pointerEvents="box-none">
+            {!searchOpen && products.length > 1 && (
+              <Pressable onPress={openSearch} style={({ pressed }) => [styles.feedSearchButton, pressed && { opacity: 0.65 }]}
+                accessibilityRole="button" accessibilityLabel="Cerca un articolo per nome o marca">
+                <MaterialCommunityIcons name="magnify" size={20} color={colors.text} />
+              </Pressable>
+            )}
             {(hasUsefulCategories || selectedCategory !== null) && (
               <View style={styles.feedFilterGroup}>
                 <Pressable onPress={() => setShowCategorySheet(true)}
@@ -1490,7 +1546,34 @@ export default function DropDetailsScreen() {
                 )}
               </View>
             )}
+            </View>
           </View>
+          {searchOpen && (
+            <View style={styles.feedSearchBar}>
+              <MaterialCommunityIcons name="magnify" size={18} color={colors.textSecondary} />
+              <TextInput
+                ref={searchInputRef}
+                value={searchText}
+                onChangeText={setSearchText}
+                placeholder="Cerca per nome o marca"
+                placeholderTextColor={colors.textSecondary}
+                style={styles.feedSearchInput}
+                returnKeyType="search"
+                autoCorrect={false}
+                autoCapitalize="none"
+                clearButtonMode="never"
+                onSubmitEditing={() => {
+                  Keyboard.dismiss();
+                  applyFeedFilter(selectedCategory, normalizeSearch(searchText));
+                }}
+                accessibilityLabel="Cerca un articolo per nome o marca"
+              />
+              <Pressable onPress={closeSearch} style={styles.feedClear} hitSlop={4}
+                accessibilityRole="button" accessibilityLabel="Chiudi ricerca">
+                <MaterialCommunityIcons name="close-circle" size={20} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+          )}
         </SafeAreaView>
       </View>
 
@@ -1580,6 +1663,11 @@ const styles = StyleSheet.create({
   feedFilter: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44, paddingHorizontal: 12, flexShrink: 1 },
   feedFilterText: { color: colors.text, fontSize: 13, fontWeight: '600', flexShrink: 1 },
   feedClear: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  feedActions: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1, maxWidth: '72%' },
+  feedSearchButton: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.95)', borderWidth: 1, borderColor: colors.border },
+  feedSearchBar: { flexDirection: 'row', alignItems: 'center', gap: 6, marginHorizontal: 16, marginTop: 8, paddingLeft: 12, minHeight: 44, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.97)', borderWidth: 1, borderColor: colors.border },
+  feedSearchInput: { flex: 1, minHeight: 44, color: colors.text, fontSize: 15, paddingVertical: 0 },
+  searchEmptyHint: { color: colors.textSecondary, fontSize: 14, textAlign: 'center', marginTop: 6, marginHorizontal: 32 },
   container: {
     flex: 1,
     backgroundColor: colors.background,

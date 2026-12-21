@@ -31,6 +31,22 @@ export function filterFeed<T extends CategorizedProduct>(products: T[], key: str
   return key === null ? products : products.filter(product => categoryKey(product.category) === key);
 }
 
+// Case- and accent-insensitive: "nike", "NIKÉ" and "Nike" all match.
+export function normalizeSearch(text: string | null | undefined): string {
+  return (text ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase('it-IT').replace(/\s+/g, ' ').trim();
+}
+
+// Every word typed must appear in the name or the brand ("nike air" finds "Air Max · Nike").
+export function searchFeed<T extends { name?: string | null; brand?: string | null }>(products: T[], query: string): T[] {
+  const words = normalizeSearch(query).split(' ').filter(Boolean);
+  if (!words.length) return products;
+  return products.filter(product => {
+    const haystack = `${normalizeSearch(product.name)} ${normalizeSearch(product.brand)}`;
+    return words.every(word => haystack.includes(word));
+  });
+}
+
 export function feedPosition(products: { id: string }[], id: string | null, fallback: number): number {
   const found = id ? products.findIndex(product => product.id === id) : -1;
   return found >= 0 ? found : Math.max(0, Math.min(fallback, products.length - 1));
