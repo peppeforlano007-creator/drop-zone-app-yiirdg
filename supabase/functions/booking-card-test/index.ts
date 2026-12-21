@@ -32,11 +32,11 @@ Deno.serve(async (req: Request) => {
       return data?.customer_id ? { customer: data.customer_id as string, save: data.save_card === true } : {};
     };
     if (body.action === 'saved_card' || body.action === 'remove_saved_card') {
-      // Only the private test cohort (test mode + an active test scope) can use saved cards.
+      // Test mode: only the private test cohort. Live: the customer's own saved card.
       const { data: scopes } = await db.from('booking_card_test_scopes').select('drop_id')
         .eq('user_id', auth.user.id).gt('expires_at', new Date().toISOString()).limit(1);
-      const liveOpen = keys.live && (await db.from('booking_card_rollout').select('live_open').eq('singleton', true).single()).data?.live_open === true;
-      if (!(keys.mode === 'test' && scopes?.length) && !(keys.live && (liveOpen || scopes?.length))) return cardJson({ ok: false, code: 'CARD_TEST_DISABLED' }, 403);
+      // Live: anyone may read/remove their OWN saved card (they can reach card payment via a drop's payment mode).
+      if (!(keys.mode === 'test' && scopes?.length) && !keys.live) return cardJson({ ok: false, code: 'CARD_TEST_DISABLED' }, 403);
       const { data: row } = await db.from('booking_saved_cards').select('stripe_customer_id,removed_at').eq('user_id', auth.user.id).maybeSingle();
       const customers = new StripeTestCustomerGateway(testKey);
       if (!row || row.removed_at) return cardJson({ ok: true, has_card: false });
@@ -57,13 +57,17 @@ Deno.serve(async (req: Request) => {
     let a: CardAttempt;
     let savedOpts: { customer?: string; save?: boolean } = {};
     if (body.action === 'eligible' || body.action === 'start') {
-      const { data: allowed, error: allowedError } = await db.rpc('card_user_allowed', { p_user: auth.user.id, p_drop: body.drop_id });
-      const enrolled = !allowedError && allowed === true;
+      const { data: cardMode, error: modeError } = await db.rpc('card_checkout_mode', { p_user: auth.user.id, p_drop: body.drop_id });
+      const mode = modeError ? 'none' : String(cardMode ?? 'none');
+      const enrolled = mode === 'required' || mode === 'optional';
       if (body.action === 'eligible') {
         // Read-only. A publishable key is public by design, but only enrolled users get it.
+        // 'optional' (drop "carta o al ritiro") is offered only to clients that can show the
+        // choice; older clients would force the card, so they keep paying at pickup.
         const key = keys.publishable;
-        const ok = enrolled && key !== '' && !!keys.secret;
-        return cardJson(ok ? { ok: true, eligible: true, publishable_key: key, can_save_card: true } : { ok: true, eligible: false });
+        const offered = mode === 'required' || (mode === 'optional' && body.supports_choice === true);
+        const ok = offered && key !== '' && !!keys.secret;
+        return cardJson(ok ? { ok: true, eligible: true, publishable_key: key, can_save_card: true, optional: mode === 'optional' } : { ok: true, eligible: false });
       }
       if (!enrolled) return cardJson({ ok: false, code: 'CARD_TEST_DISABLED' }, 403);
       a = await store.call('begin_test_card_booking', { p_id: body.attempt_id, p_user_id: auth.user.id,

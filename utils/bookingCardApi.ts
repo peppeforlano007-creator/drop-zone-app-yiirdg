@@ -35,9 +35,10 @@ export async function cancelCardBooking(bookingId: string): Promise<CardBookingS
   return request({ action: 'cancel', booking_id: bookingId });
 }
 
-export async function fetchCardEligibility(dropId: string): Promise<{ eligible: boolean; publishableKey?: string }> {
-  const data = await request({ action: 'eligible', drop_id: dropId });
-  return data.eligible ? { eligible: true, publishableKey: data.publishable_key } : { eligible: false };
+export async function fetchCardEligibility(dropId: string): Promise<{ eligible: boolean; publishableKey?: string; optional?: boolean }> {
+  // supports_choice: this build can ask "carta o al ritiro" on drops that allow both.
+  const data = await request({ action: 'eligible', drop_id: dropId, supports_choice: true });
+  return data.eligible ? { eligible: true, publishableKey: data.publishable_key, optional: data.optional === true } : { eligible: false };
 }
 export async function startCardBooking(args: { attemptId: string; productId: string; dropId: string; variantId?: string | null; saveCard?: boolean }) {
   const data = await request({ action: 'start', attempt_id: args.attemptId, product_id: args.productId, drop_id: args.dropId, variant_id: args.variantId ?? null,

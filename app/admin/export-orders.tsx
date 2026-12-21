@@ -50,6 +50,8 @@ interface PickupPointData {
 }
 
 interface OrderData {
+  paid_by_card: boolean;
+  payment_label: string;
   product_name: string;
   product_id: string;
   lot?: string | null;
@@ -231,7 +233,7 @@ export default function ExportOrdersScreen() {
       for (let from = 0; ; from += 1000) {
         const { data: page, error } = await supabase
           .from('bookings')
-          .select('id, product_id, original_price, final_price, user_id, selected_size, selected_color, discount_percentage, loyalty_discount, pickup_point_id')
+          .select('id, product_id, original_price, final_price, user_id, selected_size, selected_color, discount_percentage, loyalty_discount, pickup_point_id, payment_method, payment_status')
           .eq('drop_id', drop.id)
           .in('status', ['confirmed', 'completed'])
           .order('created_at')
@@ -332,7 +334,10 @@ export default function ExportOrdersScreen() {
         console.log('[export-orders] dropDiscountPct source', { drop_id: drop.id, final_discount_percentage: drop.final_discount_percentage, booking_discount_percentage: booking.discount_percentage });
         const dropDiscountPct = Number(drop.final_discount_percentage ?? booking.discount_percentage ?? 0);
 
+        const paidByCard = booking.payment_method === 'card';
         return {
+          paid_by_card: paidByCard,
+          payment_label: paidByCard ? (booking.payment_status === 'captured' ? 'Carta (pagato)' : 'Carta') : 'Al ritiro',
           product_id: booking.product_id,
           product_name: product?.name || 'Prodotto Sconosciuto',
           lot: product?.lot || null,
@@ -388,6 +393,8 @@ export default function ExportOrdersScreen() {
           'Sconto Drop %': `${Number(order.drop_discount_pct).toFixed(2)}%`,
           'Sconto Fedeltà %': `${Number(order.loyalty_discount_pct).toFixed(1)}%`,
           'Prezzo Netto al Ritiro': `€${Number(order.net_price).toFixed(2)}`,
+          'Metodo di Pagamento': order.payment_label,
+          'Da Incassare al Ritiro': `€${(order.paid_by_card ? 0 : Number(order.net_price)).toFixed(2)}`,
           'Cliente': order.customer_name,
           'Telefono': order.customer_phone,
           'Email': order.customer_email,
@@ -406,6 +413,8 @@ export default function ExportOrdersScreen() {
       const totalValue = ordersArray.reduce((sum, order) => sum + Number(order.original_price), 0);
       const totalNetValue = ordersArray.reduce((sum, order) => sum + order.net_price, 0);
       const totalItems = ordersArray.reduce((sum, order) => sum + order.quantity, 0);
+      const cardNetValue = ordersArray.filter(o => o.paid_by_card).reduce((sum, order) => sum + order.net_price, 0);
+      const cardItems = ordersArray.filter(o => o.paid_by_card).reduce((sum, order) => sum + order.quantity, 0);
 
       const supplierList = supplierLists.get(drop.supplier_list_id);
       const supplierProfile = supplierList ? profiles.get(supplierList.supplier_id) : null;
@@ -431,6 +440,8 @@ export default function ExportOrdersScreen() {
         { 'Campo': 'Prenotazioni non ancora confermate', 'Valore': pendingCount.toString() },
         { 'Campo': 'Valore Totale (lordo, prezzi originali)', 'Valore': `€${totalValue.toFixed(2)}` },
         { 'Campo': 'Valore Netto Totale al Ritiro', 'Valore': `€${totalNetValue.toFixed(2)}` },
+        { 'Campo': 'Di cui pagato con carta', 'Valore': `€${cardNetValue.toFixed(2)} (${cardItems} articoli)` },
+        { 'Campo': 'Di cui da incassare al ritiro', 'Valore': `€${(totalNetValue - cardNetValue).toFixed(2)} (${totalItems - cardItems} articoli)` },
       ];
 
       const summarySheet = utils.json_to_sheet(summaryData);

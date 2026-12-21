@@ -13,12 +13,16 @@ let initializedKey: string | null = null;
 /** Null unless this build has Stripe AND the server enrolled this user for this drop. Never throws. */
 /** True when the last eligibility check failed (network/session), as opposed to "not enrolled". */
 export let cardCheckFailed = false;
+/** True when the last eligible drop lets the customer choose card or pay at pickup. */
+export let cardCheckoutOptional = false;
 export async function getCardCheckoutKey(dropId: string, retries = 1): Promise<string | null> {
   cardCheckFailed = false;
+  cardCheckoutOptional = false;
   if (!stripeNative) return null;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       const r = await fetchCardEligibility(dropId);
+      cardCheckoutOptional = !!(r.eligible && r.publishableKey && r.optional);
       return r.eligible && r.publishableKey ? r.publishableKey : null;
     } catch (e) {
       cardCheckFailed = true;

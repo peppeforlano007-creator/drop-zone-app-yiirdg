@@ -53,7 +53,7 @@ Deno.serve(async (req) => {
       .eq('id', dropId).single();
 
     const bookings = await all<any>((f, t) => sb.from('bookings')
-      .select('id, product_id, original_price, final_price, user_id, selected_size, selected_color, discount_percentage, loyalty_discount, pickup_point_id, created_at')
+      .select('id, product_id, original_price, final_price, user_id, selected_size, selected_color, discount_percentage, loyalty_discount, pickup_point_id, payment_method, payment_status, created_at')
       .eq('drop_id', dropId).in('status', ['confirmed', 'completed'])
       .order('created_at').order('id').range(f, t));
 
@@ -101,6 +101,8 @@ Deno.serve(async (req) => {
         'Sconto Drop %': Number(b.discount_percentage ?? dropDisc),
         'Sconto Fedeltà %': Number(b.loyalty_discount ?? 0),
         'Prezzo Netto al Ritiro': eur(b.final_price),
+        'Metodo di Pagamento': b.payment_method === 'card' ? (b.payment_status === 'captured' ? 'Carta (pagato)' : 'Carta') : 'Al ritiro',
+        'Da Incassare al Ritiro': b.payment_method === 'card' ? 0 : eur(b.final_price),
         'Cliente': u.full_name || 'N/A',
         'Telefono': u.phone || 'N/A',
         'Email': u.email || 'N/A',
@@ -114,6 +116,8 @@ Deno.serve(async (req) => {
 
     const lordo = rows.reduce((s, r) => s + r['Prezzo Lordo'], 0);
     const netto = rows.reduce((s, r) => s + r['Prezzo Netto al Ritiro'], 0);
+    const cardRows = rows.filter((r) => r['Metodo di Pagamento'] !== 'Al ritiro');
+    const nettoCarta = cardRows.reduce((s, r) => s + r['Prezzo Netto al Ritiro'], 0);
     const pt = ptMap.get(drop.pickup_point_id);
     const date = drop.completed_at || drop.updated_at;
     const summary = [
@@ -130,6 +134,8 @@ Deno.serve(async (req) => {
       { Campo: 'Prenotazioni con punto da verificare', Valore: String(rows.filter((r) => r['Verifica Punto di Ritiro'] !== 'OK').length) },
       { Campo: 'Valore Totale (lordo, prezzi originali)', Valore: `€${lordo.toFixed(2)}` },
       { Campo: 'Valore Netto Totale al Ritiro', Valore: `€${netto.toFixed(2)}` },
+      { Campo: 'Di cui pagato con carta', Valore: `€${nettoCarta.toFixed(2)} (${cardRows.length} articoli)` },
+      { Campo: 'Di cui da incassare al ritiro', Valore: `€${(netto - nettoCarta).toFixed(2)} (${rows.length - cardRows.length} articoli)` },
     ];
 
     const wb = XLSX.utils.book_new();

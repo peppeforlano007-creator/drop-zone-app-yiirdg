@@ -20,6 +20,7 @@ import * as Haptics from 'expo-haptics';
 import { colors } from '@/styles/commonStyles';
 import { IconSymbol } from '@/components/IconSymbol';
 import { logActivity } from '@/utils/activityLogger';
+import Constants from 'expo-constants';
 
 interface PlatformSettings {
   drop_duration_days: number;
@@ -33,6 +34,8 @@ interface PlatformSettings {
   whatsapp_support_number: string;
   invite_link: string;
   min_users_for_drop_suggestion: number;
+  min_app_version_ios: string;
+  min_app_version_android: string;
 }
 
 export default function SettingsScreen() {
@@ -49,6 +52,8 @@ export default function SettingsScreen() {
     whatsapp_support_number: '',
     invite_link: '',
     min_users_for_drop_suggestion: 5,
+    min_app_version_ios: '',
+    min_app_version_android: '',
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -88,6 +93,8 @@ export default function SettingsScreen() {
           auto_approve_drops: settingsMap.has('auto_approve_drops') ? settingsMap.get('auto_approve_drops') === 'true' : prev.auto_approve_drops,
           auto_complete_drops: settingsMap.has('auto_complete_drops') ? settingsMap.get('auto_complete_drops') === 'true' : prev.auto_complete_drops,
           enable_notifications: settingsMap.has('enable_notifications') ? settingsMap.get('enable_notifications') === 'true' : prev.enable_notifications,
+          min_app_version_ios: String(settingsMap.get('min_app_version_ios') ?? '').trim(),
+          min_app_version_android: String(settingsMap.get('min_app_version_android') ?? '').trim(),
           maintenance_mode: settingsMap.has('maintenance_mode') ? settingsMap.get('maintenance_mode') === 'true' : prev.maintenance_mode,
         }));
         
@@ -162,6 +169,16 @@ export default function SettingsScreen() {
           key: 'enable_notifications',
           value: settings.enable_notifications ? 'true' : 'false',
           description: 'Abilita invio di notifiche push agli utenti',
+        },
+        {
+          key: 'min_app_version_ios',
+          value: settings.min_app_version_ios.trim(),
+          description: 'Versione minima iPhone: chi ha una versione più vecchia deve aggiornare (vuoto = disattivato)',
+        },
+        {
+          key: 'min_app_version_android',
+          value: settings.min_app_version_android.trim(),
+          description: 'Versione minima Android: chi ha una versione più vecchia deve aggiornare (vuoto = disattivato)',
         },
         {
           key: 'maintenance_mode',
@@ -259,6 +276,14 @@ export default function SettingsScreen() {
         'Il numero WhatsApp deve contenere solo cifre (10-15 caratteri) senza spazi o simboli.\n\nEsempio: 393123456789'
       );
       return;
+    }
+
+    const versionRegex = /^\d+\.\d+(\.\d+)?$/;
+    for (const v of [settings.min_app_version_ios, settings.min_app_version_android]) {
+      if (v.trim() && !versionRegex.test(v.trim())) {
+        Alert.alert('Errore di Validazione', 'La versione minima deve essere nel formato 2.8.17, oppure vuota per disattivare l\'obbligo di aggiornamento.');
+        return;
+      }
     }
 
     // Validate drop settings
@@ -444,6 +469,48 @@ export default function SettingsScreen() {
                   </Text>
                 </View>
               ) : null}
+            </View>
+          </View>
+
+          {/* Forced update */}
+          <View style={styles.highlightedSection}>
+            <View style={styles.sectionHeader}>
+              <IconSymbol
+                ios_icon_name="arrow.down.app"
+                android_material_icon_name="system-update"
+                size={24}
+                color={colors.primary}
+              />
+              <Text style={styles.highlightedSectionTitle}>Aggiornamento obbligatorio</Text>
+            </View>
+
+            <View style={styles.highlightedCard}>
+              <View style={styles.settingInfo}>
+                <Text style={styles.settingLabel}>Versione minima</Text>
+                <Text style={styles.settingDescription}>
+                  Chi ha una versione più vecchia vede una schermata che chiede di aggiornare dallo store. Lascia vuoto per disattivare. Imposta una versione solo quando è già disponibile nello store. Versione di questa app: {Constants.expoConfig?.version ?? '?'}
+                </Text>
+              </View>
+              <Text style={styles.settingLabel}>iPhone</Text>
+              <TextInput
+                style={styles.textInput}
+                value={settings.min_app_version_ios}
+                onChangeText={(text) => updateSetting('min_app_version_ios', text)}
+                placeholder="es. 2.8.17 (vuoto = disattivato)"
+                placeholderTextColor={colors.textTertiary}
+                keyboardType="numbers-and-punctuation"
+                autoCapitalize="none"
+              />
+              <Text style={[styles.settingLabel, { marginTop: 12 }]}>Android</Text>
+              <TextInput
+                style={styles.textInput}
+                value={settings.min_app_version_android}
+                onChangeText={(text) => updateSetting('min_app_version_android', text)}
+                placeholder="es. 2.8.17 (vuoto = disattivato)"
+                placeholderTextColor={colors.textTertiary}
+                keyboardType="numbers-and-punctuation"
+                autoCapitalize="none"
+              />
             </View>
           </View>
 

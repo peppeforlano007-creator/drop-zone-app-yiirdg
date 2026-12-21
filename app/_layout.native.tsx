@@ -22,6 +22,7 @@ import { SubscriptionProvider } from "@/contexts/SubscriptionContext";
 import { DropInterestProvider } from "@/contexts/DropInterestContext";
 import { supabase } from "@/app/integrations/supabase/client";
 import { initMetaAnalytics } from "@/utils/metaAnalytics";
+import UpdateGate from "@/components/UpdateGate";
 
 // Import font
 import SpaceMonoFont from "../assets/fonts/SpaceMono-Regular.ttf";
@@ -361,6 +362,7 @@ export default function RootLayout() {
                     }}
                   />
                 </Stack>
+                <UpdateGate />
                 <SystemBars style={"auto"} />
               </GestureHandlerRootView>
             </WidgetProvider>

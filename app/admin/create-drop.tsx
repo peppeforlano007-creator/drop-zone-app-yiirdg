@@ -18,6 +18,7 @@ import { supabase } from '@/app/integrations/supabase/client';
 import { errorHandler, ErrorCategory, ErrorSeverity } from '@/utils/errorHandler';
 import { logDropActivity } from '@/utils/activityLogger';
 import { getPlatformSettings } from '@/utils/dropHelpers';
+import PaymentModePicker, { type DropPaymentMode } from '@/components/PaymentModePicker';
 
 interface SupplierList {
   id: string;
@@ -182,6 +183,7 @@ export default function CreateDropScreen() {
   const [dropDurationDays, setDropDurationDays] = useState(5); // Default value
   const [dropDescription, setDropDescription] = useState('');
   const [dropName, setDropName] = useState('');
+  const [paymentMode, setPaymentMode] = useState<DropPaymentMode>('cod');
 
   useEffect(() => {
     loadData();
@@ -350,6 +352,7 @@ export default function CreateDropScreen() {
                   approved_at: new Date().toISOString(),
                   approved_by: user?.id,
                   description: dropDescription.trim() || null,
+                  payment_mode: paymentMode,
                 })
                 .select()
                 .single();
@@ -523,6 +526,11 @@ export default function CreateDropScreen() {
           <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 4 }}>
             {dropDescription.length}/200
           </Text>
+        </View>
+
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Pagamento</Text>
+          <PaymentModePicker value={paymentMode} onChange={setPaymentMode} disabled={creating} />
         </View>
 
         <View style={styles.infoBox}>

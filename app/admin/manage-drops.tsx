@@ -20,6 +20,7 @@ import {
 import React, { useState, useEffect } from 'react';
 import * as Haptics from 'expo-haptics';
 import { supabase } from '@/app/integrations/supabase/client';
+import { PAYMENT_MODE_LABELS, type DropPaymentMode } from '@/components/PaymentModePicker';
 
 interface Drop {
   id: string;
@@ -37,6 +38,7 @@ interface Drop {
   activated_at?: string;
   deactivated_at?: string;
   description?: string | null;
+  payment_mode?: DropPaymentMode | null;
   pickup_points?: {
     name: string;
     city: string;
@@ -62,6 +64,36 @@ export default function ManageDropsScreen() {
   useEffect(() => {
     loadDrops();
   }, []);
+
+  const handleEditPaymentMode = (drop: Drop) => {
+    if (drop.status === 'completed' || drop.status === 'expired') {
+      Alert.alert('Drop chiuso', 'Il metodo di pagamento non si può più cambiare.');
+      return;
+    }
+    const current = (drop.payment_mode ?? 'cod') as DropPaymentMode;
+    const save = async (mode: DropPaymentMode) => {
+      if (mode === current) return;
+      const { error } = await supabase.from('drops').update({ payment_mode: mode }).eq('id', drop.id);
+      if (error) {
+        console.error('[ManageDrops] Error updating payment mode:', error);
+        Alert.alert('Errore', 'Impossibile salvare il metodo di pagamento. Riprova.');
+        return;
+      }
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setDrops(prev => prev.map(d => (d.id === drop.id ? { ...d, payment_mode: mode } : d)));
+    };
+    Alert.alert(
+      'Metodo di pagamento',
+      `Attuale: ${PAYMENT_MODE_LABELS[current]}.` + (drop.status === 'active'
+        ? '\n\nIl drop è già attivo: la modifica vale solo per le prossime prenotazioni. Quelle già fatte restano come sono.'
+        : ''),
+      [
+        ...(['cod', 'card', 'both'] as DropPaymentMode[]).filter(m => m !== current)
+          .map(m => ({ text: PAYMENT_MODE_LABELS[m], onPress: () => { save(m); } })),
+        { text: 'Annulla', style: 'cancel' as const },
+      ],
+    );
+  };
 
   const loadDrops = async () => {
     try {
@@ -575,6 +607,17 @@ export default function ManageDropsScreen() {
             {drop.description ? (
               <Text style={styles.dropDescription} numberOfLines={2}>{drop.description}</Text>
             ) : null}
+            <Pressable
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                handleEditPaymentMode(drop);
+              }}
+              style={styles.editDescriptionBtn}
+            >
+              <Text style={styles.editDescriptionBtnText}>
+                💳 Pagamento: {PAYMENT_MODE_LABELS[(drop.payment_mode ?? 'cod') as DropPaymentMode]} · Modifica
+              </Text>
+            </Pressable>
             <Pressable
               onPress={() => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);

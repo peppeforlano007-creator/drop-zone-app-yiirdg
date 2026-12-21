@@ -21,6 +21,7 @@ import EnhancedProductCard from '@/components/EnhancedProductCard';
 import * as Haptics from 'expo-haptics';
 import * as Network from 'expo-network';
 import { computeDropDiscount } from '@/utils/dropHelpers';
+import * as CardCheckout from '@/utils/bookingCardCheckout';
 import { getCardCheckoutKey, payAndBookWithCard, cardCheckFailed } from '@/utils/bookingCardCheckout';
 import { fetchSavedCard, removeSavedCard, type SavedCard } from '@/utils/bookingCardApi';
 
@@ -59,6 +60,7 @@ interface DropData {
   pickup_point_id: string;
   final_discount_percentage?: number | null;
   description?: string | null;
+  payment_mode?: 'cod' | 'card' | 'both' | null;
   pickup_points: {
     name: string;
     city: string;
@@ -151,6 +153,9 @@ export default function DropDetailsScreen() {
   const cardCheckoutKey = useRef<string | null>(null);
   const [savedCard, setSavedCard] = useState<SavedCard>(null);
   const [cardEnabled, setCardEnabled] = useState(false);
+  // True on drops "carta o al ritiro": the customer picks at booking.
+  const cardOptional = useRef(false);
+  const [cardChoice, setCardChoice] = useState(false);
   const [soldOutItems, setSoldOutItems] = useState<Set<string>>(new Set());
 
   // Derived: drop is viewable but booking is disabled
@@ -195,6 +200,7 @@ export default function DropDetailsScreen() {
           updated_at,
           final_discount_percentage,
           description,
+          payment_mode,
           pickup_points (
             name,
             city
@@ -324,14 +330,18 @@ export default function DropDetailsScreen() {
 
   useEffect(() => {
     cardCheckoutKey.current = null;
+    cardOptional.current = false;
     setCardEnabled(false);
+    setCardChoice(false);
     if (!user?.id || !dropId) return;
     let active = true;
     setSavedCard(null);
     getCardCheckoutKey(String(dropId)).then(async key => {
       if (!active) return;
       cardCheckoutKey.current = key;
+      cardOptional.current = !!key && CardCheckout.cardCheckoutOptional;
       setCardEnabled(!!key);
+      setCardChoice(cardOptional.current);
       if (key) { const card = await fetchSavedCard(); if (active) setSavedCard(card); }
     });
     return () => { active = false; };
@@ -751,8 +761,24 @@ export default function DropDetailsScreen() {
       // Only if the earlier check ERRORED (not when the customer simply isn't enrolled) ask once more.
       if (!cardCheckoutKey.current && cardCheckFailed) {
         cardCheckoutKey.current = await getCardCheckoutKey(String(dropId), 0);
+        cardOptional.current = !!cardCheckoutKey.current && CardCheckout.cardCheckoutOptional;
       }
-      if (cardCheckoutKey.current) {
+      let useCard = !!cardCheckoutKey.current;
+      if (useCard && cardOptional.current) {
+        const method = await new Promise<'card' | 'cod' | 'cancel'>(resolve => Alert.alert(
+          'Come vuoi pagare?',
+          'Con carta l\'importo viene addebitato solo alla chiusura del drop, allo sconto finale. Al ritiro paghi quando ritiri l\'ordine.',
+          [
+            { text: 'Paga con carta', onPress: () => resolve('card') },
+            { text: 'Paga al ritiro', onPress: () => resolve('cod') },
+            { text: 'Annulla', style: 'cancel', onPress: () => resolve('cancel') },
+          ],
+          { cancelable: true, onDismiss: () => resolve('cancel') },
+        ));
+        if (method === 'cancel') return;
+        useCard = method === 'card';
+      }
+      if (useCard && cardCheckoutKey.current) {
         // Explicit consent, asked before the payment form. A card is saved only on the first button.
         let saveCard = false;
         if (!savedCard) {
@@ -825,6 +851,8 @@ export default function DropDetailsScreen() {
           setUserBookings(prev => new Set(prev).add(productId));
           Alert.alert('Già prenotato', 'Hai già una prenotazione per questo articolo o variante.');
           refreshInventoryRef.current();
+        } else if (bookingError.message?.includes('CARD_ONLY_DROP')) {
+          Alert.alert('Solo pagamento con carta', 'Questo drop accetta solo il pagamento con carta. Se non vedi il pagamento con carta, aggiorna l\'app all\'ultima versione.');
         } else if (bookingError.message?.includes('VARIANT_REQUIRED:')) {
           Alert.alert('Seleziona una variante', 'Scegli una combinazione di taglia e colore disponibile.');
           refreshInventoryRef.current();
@@ -990,7 +1018,7 @@ export default function DropDetailsScreen() {
           maxDiscount={supplierLists?.max_discount}
           dropDiscount={computedDropDiscount}
           onBook={handleBook}
-          payByCard={cardEnabled}
+          payByCard={cardChoice ? 'choice' : cardEnabled}
           isInterested={isBooked}
           dropId={dropId}
           dropBookingDisabled={isDropBookingDisabled || isSoldOut}
@@ -1412,6 +1440,14 @@ export default function DropDetailsScreen() {
                 {listName}
               </Text>
             </View>
+            {drop.payment_mode === 'card' || drop.payment_mode === 'both' ? (
+              <View style={styles.infoChip} pointerEvents="none">
+                <MaterialCommunityIcons name="credit-card-outline" size={12} color="#FFF" />
+                <Text style={styles.infoChipText} numberOfLines={1}>
+                  {drop.payment_mode === 'card' ? 'Solo carta' : 'Carta o al ritiro'}
+                </Text>
+              </View>
+            ) : null}
           </View>
 
         </SafeAreaView>
