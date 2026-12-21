@@ -1,10 +1,11 @@
 
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { View, Text, Image, StyleSheet, Pressable, Dimensions, Alert, ActivityIndicator, Animated } from 'react-native';
+import { View, Text, StyleSheet, Pressable, Dimensions, Alert, ActivityIndicator, Animated } from 'react-native';
 import { IconSymbol } from './IconSymbol';
 import { colors } from '@/styles/commonStyles';
 import { Product, ProductVariant } from '@/types/Product';
 import { router } from 'expo-router';
+import { Image as ExpoImage } from 'expo-image';
 import * as Haptics from 'expo-haptics';
 import ImageGallery from './ImageGallery';
 import { supabase } from '@/app/integrations/supabase/client';
@@ -100,18 +101,6 @@ export default function EnhancedProductCard({
   const hasRequiredColorSelection = !requiresColorSelection || selectedColor !== null;
   const hasAllRequiredSelections = hasRequiredSizeSelection && hasRequiredColorSelection;
 
-  console.log('=== ENHANCED PRODUCT CARD INITIALIZATION ===');
-  console.log('Product ID:', product.id);
-  console.log('Product Name:', product.name);
-  console.log('Is In Drop:', isInDrop);
-  console.log('Has Variants:', hasVariants);
-  console.log('Available Sizes (filtered):', availableSizes);
-  console.log('Available Colors (filtered):', availableColors);
-  console.log('Requires Size Selection:', requiresSizeSelection);
-  console.log('Requires Color Selection:', requiresColorSelection);
-  console.log('Requires Variant Selection:', requiresVariantSelection);
-  console.log('Has All Required Selections:', hasAllRequiredSelections);
-
   // Resolve from current props synchronously. An exhausted or invalid selected
   // combination must not fall back to another size's stock/UUID.
   const selectedVariant = useMemo<ProductVariant | null>(() => {
@@ -165,7 +154,6 @@ export default function EnhancedProductCard({
   const discount = dropDiscount ?? currentDiscount ?? minDiscount;
   const maxDiscountValue = maxDiscount ?? product.maxDiscount ?? 0;
   const discountedPrice = originalPrice * (1 - discount / 100);
-  console.log('[EnhancedProductCard] discount resolution:', { productId: product.id, dropDiscount, currentDiscount, minDiscount, resolvedDiscount: discount });
 
   // Safely construct image URLs array with validation and standardization
   const imageUrls = React.useMemo(() => {
@@ -423,6 +411,11 @@ export default function EnhancedProductCard({
 
   const mainImageUrl = imageUrls[0] || '';
 
+  useEffect(() => {
+    setImageLoaded(false);
+    setImageError(false);
+  }, [product.id, mainImageUrl]);
+
   // CRITICAL: Determine if booking button should be disabled (ONLY IN DROP)
   const isBookingDisabled = isProcessing || certainlyOutOfStock || dropBookingDisabled || (isInDrop && requiresVariantSelection && !hasAllRequiredSelections);
 
@@ -437,17 +430,21 @@ export default function EnhancedProductCard({
           pointerEvents="auto"
         >
           {hasValidImage && mainImageUrl ? (
-            <Image
+            <ExpoImage
+              // The photo always belongs to this product: a reused view never shows another item's image.
+              key={`${product.id}:${mainImageUrl}`}
+              recyclingKey={product.id}
               source={{ uri: mainImageUrl }}
               style={styles.image}
-              resizeMode={IMAGE_LOADING_CONFIG.resizeMode}
+              contentFit={IMAGE_LOADING_CONFIG.resizeMode}
+              cachePolicy="memory-disk"
+              transition={0}
               onLoad={() => {
-                console.log('Image loaded successfully for product:', product.id, 'URL:', mainImageUrl);
                 setImageLoaded(true);
                 setImageError(false);
               }}
-              onError={(error) => {
-                console.error('Image load error for product:', product.id, 'URL:', mainImageUrl, 'Error:', error.nativeEvent.error);
+              onError={(event) => {
+                console.warn('Image load error for product:', product.id, 'URL:', mainImageUrl, event.error);
                 setImageError(true);
                 setImageLoaded(false);
               }}

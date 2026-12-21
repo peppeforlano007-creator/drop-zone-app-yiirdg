@@ -48,6 +48,7 @@ export async function loadDropFeedProducts<T extends { id: string }>(
   client: SupabaseClient,
   supplierListId: string,
   showAll: boolean,
+  onFirstPage?: (page: T[]) => void,
 ): Promise<T[]> {
   const products = new Map<string, T>();
   let offset = 0;
@@ -65,6 +66,7 @@ export async function loadDropFeedProducts<T extends { id: string }>(
     const previousSize = products.size;
     page.forEach(product => products.set(product.id, product));
     if (products.size === previousSize) throw new Error('Il caricamento del catalogo non avanza');
+    if (offset === 0 && onFirstPage) onFirstPage(page);
     offset += page.length;
   }
   return [...products.values()];

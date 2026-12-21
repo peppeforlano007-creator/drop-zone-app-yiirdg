@@ -11,9 +11,8 @@ import { supabase } from '@/app/integrations/supabase/client';
 import { IconSymbol } from '@/components/IconSymbol';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { Stack, useLocalSearchParams, router } from 'expo-router';
-import { useRealtimeDrop } from '@/hooks/useRealtimeDrop';
 import { colors } from '@/styles/commonStyles';
-import { View, Text, StyleSheet, FlatList, Dimensions, Pressable, Alert, Animated, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, FlatList, Dimensions, Pressable, Alert, Animated, ActivityIndicator, AppState, Platform } from 'react-native';
 import ShareToGroupModal from '@/components/ShareToGroupModal';
 import { useAuth } from '@/contexts/AuthContext';
 import { useDropInterest } from '@/contexts/DropInterestContext';
@@ -147,6 +146,10 @@ export default function DropDetailsScreen() {
   const productsRef = useRef(products);
   productsRef.current = products;
   const refreshInventoryRef = useRef<() => void>(() => {});
+  const inventorySinceRef = useRef<string | null>(null);
+  const catalogueCompleteRef = useRef(false);
+  const deepLinkTargetRef = useRef(scrollToProductId);
+  deepLinkTargetRef.current = scrollToProductId;
   const bookingRequests = useRef(new Set<string>());
   // Set only for users the server enrolled in the card test, on builds that have
   // Stripe. Everyone else never sees a difference: booking stays as it is.
@@ -270,11 +273,25 @@ export default function DropDetailsScreen() {
       const showAllProducts = ['approved', 'pending_approval', 'inactive'].includes(dropData.status);
       console.log('📦 Drop status:', dropData.status, '| showAllProducts:', showAllProducts);
 
-      // Complete catalogue: do not show the server's first page as the total.
+      // Show the first page as soon as it has its variants, then the whole
+      // catalogue. Deep links wait for the whole list so positioning is exact.
+      catalogueCompleteRef.current = false;
+      inventorySinceRef.current = new Date(Date.now() - 2 * 60_000).toISOString();
+      let catalogueDone = false;
       const availableProducts = await loadDropFeedProducts<ProductData>(
         supabase, dropData.supplier_list_id, showAllProducts,
+        deepLinkTargetRef.current ? undefined : page => {
+          withProductVariants(page).then(first => {
+            if (catalogueDone) return;
+            setProducts(first);
+            setLoading(false);
+          }).catch(() => {});
+        },
       );
-      setProducts(await withProductVariants(availableProducts));
+      const complete = await withProductVariants(availableProducts);
+      catalogueDone = true;
+      setProducts(complete);
+      catalogueCompleteRef.current = true;
     } catch (error) {
       console.error('❌ Error in loadDropDetails:', error);
       setCatalogueError(true);
@@ -440,72 +457,11 @@ export default function DropDetailsScreen() {
     });
     setProducts(prev => {
       const index = prev.findIndex(item => item.id === productId);
-      if (index < 0) return [...prev, updated];
+      // Append only complete rows (loaded with their variants), never a stock-only patch.
+      if (index < 0) return updated.variants ? [...prev, updated] : prev;
       const next = [...prev]; next[index] = mergeStockProduct(prev[index], updated); return next;
     });
   }, [stockRemovals]);
-
-  // One coherent, enriched stock refresh for Realtime and the 15-second fallback.
-  // Include zero-stock rows: absence from a stock>0 query is not a stock value.
-  const inventoryListId = drop?.supplier_list_id;
-  const inventoryDropId = drop?.id;
-  useEffect(() => {
-    if (!inventoryListId || !inventoryDropId || isExpired) return;
-    let active = true;
-    let revision = 0;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const showAll = ['approved', 'pending_approval', 'inactive'].includes(dropStatus ?? '');
-    const requestRefresh = () => {
-      const request = ++revision;
-      clearTimeout(timer);
-      timer = setTimeout(async () => {
-        try {
-          const rows = await loadDropFeedProducts<ProductData>(supabase, inventoryListId, true);
-          const fresh = await withProductVariants(rows);
-          if (!active || request !== revision) return;
-          fresh.forEach(item => {
-            scheduleProductUpdate(item.id, !showAll && item.stock <= 0 ? null : item);
-          });
-        } catch (error) {
-          // Retain known choices on a failed/partial refresh, never invent stock.
-          console.warn('[drop-details] Inventory refresh incomplete:', error);
-        }
-      }, 400);
-    };
-    refreshInventoryRef.current = requestRefresh;
-    const channel = supabase.channel(`inventory_${inventoryDropId}`)
-      .on('postgres_changes', {
-        event: 'UPDATE', schema: 'public', table: 'products',
-        filter: `supplier_list_id=eq.${inventoryListId}`,
-      }, payload => {
-        const updated = payload.new as ProductData;
-        if (productsRef.current.some(item => item.id === updated.id)) {
-          scheduleProductUpdate(updated.id, !showAll && updated.stock <= 0 ? null : updated);
-        }
-        requestRefresh();
-      })
-      .on('postgres_changes', {
-        event: '*', schema: 'public', table: 'bookings', filter: `drop_id=eq.${inventoryDropId}`,
-      }, () => { requestRefresh(); loadUserBookings(); })
-      .on('postgres_changes', {
-        event: '*', schema: 'public', table: 'product_variants',
-      }, payload => {
-        const row = payload.new as { product_id?: string };
-        if (productsRef.current.some(item => item.id === row.product_id)) requestRefresh();
-      })
-      .subscribe(status => { if (status === 'SUBSCRIBED') requestRefresh(); });
-    const interval = setInterval(requestRefresh, 15000);
-    return () => {
-      active = false; revision++;
-      clearTimeout(timer); clearInterval(interval);
-      refreshInventoryRef.current = () => {};
-      stockRemovals.clear();
-      soldOutAnimationsRef.current.forEach(anim => anim.stopAnimation());
-      soldOutAnimationsRef.current.clear();
-      setSoldOutItems(new Set());
-      supabase.removeChannel(channel);
-    };
-  }, [inventoryListId, inventoryDropId, dropStatus, isExpired, scheduleProductUpdate, loadUserBookings, stockRemovals]);
 
   const handleDropUpdate = useCallback((updatedDrop: any) => {
     console.log('🔄 Real-time drop update received in drop-details:', {
@@ -568,11 +524,146 @@ export default function DropDetailsScreen() {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   }, [bounceAnim]);
 
-  const { isConnected } = useRealtimeDrop({
-    dropId: dropId || '',
-    onUpdate: handleDropUpdate,
-    enabled: !!dropId && !isExpired,
-  });
+  // Stock and discount updates by light polling: one small server call every
+  // ~20s per open screen, only while the app is in the foreground. Realtime
+  // fan-out to every phone plus 15s full reloads overloaded big drops.
+  const [isConnected, setIsConnected] = useState(false);
+  const dropRef = useRef(drop);
+  dropRef.current = drop;
+  const inventoryListId = drop?.supplier_list_id;
+  const inventoryDropId = drop?.id;
+  useEffect(() => {
+    if (!inventoryListId || !inventoryDropId || isExpired) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let running = false;
+    let again = false;
+    let polls = 0;
+    let rpcBroken = false;
+    let lastFull = Date.now();
+    let since = inventorySinceRef.current ?? new Date(Date.now() - 5 * 60_000).toISOString();
+    const showAll = ['approved', 'pending_approval', 'inactive'].includes(dropStatus ?? '');
+    const db = supabase as any; // generated types do not describe these tables/functions
+
+    const applyDelta = async (delta: { products?: any[]; variants?: any[] }) => {
+      const known = new Map(productsRef.current.map(item => [item.id, item]));
+      const changedVariants = new Map<string, any[]>();
+      (delta.variants ?? []).forEach(variant => {
+        if (!known.has(variant.product_id)) return;
+        const group = changedVariants.get(variant.product_id) ?? [];
+        group.push(variant);
+        changedVariants.set(variant.product_id, group);
+      });
+      if (changedVariants.size) {
+        setProducts(prev => prev.map(item => {
+          const changed = changedVariants.get(item.id);
+          if (!changed) return item;
+          const merged = new Map((item.variants ?? []).map((variant: any) => [variant.id, variant]));
+          changed.forEach(variant => merged.set(variant.id, { ...merged.get(variant.id), ...variant }));
+          const variants = [...merged.values()];
+          return { ...item, variants, hasVariants: variants.some((v: any) => v.size != null || v.color != null) };
+        }));
+      }
+      const missing: string[] = [];
+      (delta.products ?? []).forEach(row => {
+        const current = known.get(row.id);
+        const stock = Number(row.stock) || 0;
+        if (!current) {
+          if (stock > 0 && catalogueCompleteRef.current) missing.push(row.id);
+          return;
+        }
+        if (current.stock === stock && current.status === row.status) return;
+        // Only stock and status change here; variants stay as merged above.
+        scheduleProductUpdate(row.id, !showAll && stock <= 0 ? null
+          : { ...current, stock, status: row.status, variants: undefined, hasVariants: undefined });
+      });
+      if (missing.length) {
+        // A restocked product we did not have: load its full row, never a partial one.
+        const { data, error } = await db.from('products').select('*')
+          .in('id', missing.slice(0, 100)).gt('stock', 0);
+        if (error || !data?.length || !active) return;
+        const full = await withProductVariants(data as ProductData[]);
+        if (active) full.forEach(item => scheduleProductUpdate(item.id, item));
+      }
+    };
+
+    const fullRefresh = async () => {
+      const rows = await loadDropFeedProducts<ProductData>(supabase, inventoryListId, true);
+      const fresh = await withProductVariants(rows);
+      if (!active) return;
+      fresh.forEach(item => scheduleProductUpdate(item.id, !showAll && item.stock <= 0 ? null : item));
+    };
+
+    const pollDrop = async () => {
+      const { data } = await db.from('drops')
+        .select('id, status, current_discount, current_value, target_value, end_time, updated_at, final_discount_percentage')
+        .eq('id', inventoryDropId).maybeSingle();
+      const prev = dropRef.current;
+      if (!active || !data || !prev) return;
+      if (prev.current_discount !== data.current_discount || prev.current_value !== data.current_value
+        || prev.status !== data.status) {
+        handleDropUpdate(data);
+      }
+    };
+
+    const poll = async () => {
+      if (running) { again = true; return; }
+      running = true;
+      try {
+        polls++;
+        if (rpcBroken) {
+          // Server without the delta function: a slow full refresh, never every 15s.
+          if (Date.now() - lastFull >= 120_000) { lastFull = Date.now(); await fullRefresh(); }
+        } else {
+          const { data, error } = await db.rpc('drop_stock_changes', {
+            p_list_id: inventoryListId, p_since: since,
+          });
+          if (error) {
+            console.warn('[drop-details] Stock delta unavailable, slow refresh:', error.message);
+            rpcBroken = true;
+          } else if (data && active) {
+            await applyDelta(data);
+            // Overlap 10s: repeated rows are ignored, a late commit is not lost.
+            since = new Date(new Date(data.as_of).getTime() - 10_000).toISOString();
+            inventorySinceRef.current = since;
+          }
+        }
+        await pollDrop();
+        if (polls % 3 === 0) loadUserBookings();
+        if (active) setIsConnected(true);
+      } catch (error) {
+        console.warn('[drop-details] Inventory refresh incomplete:', error);
+        if (active) setIsConnected(false);
+      } finally {
+        running = false;
+        if (again && active) { again = false; poll(); }
+      }
+    };
+
+    const schedule = (delay: number) => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        if (AppState.currentState === 'active') await poll();
+        if (active) schedule(20_000 + Math.random() * 5_000);
+      }, delay);
+    };
+    refreshInventoryRef.current = () => { if (active) schedule(300); };
+    const appStateSub = AppState.addEventListener('change', state => {
+      if (state === 'active' && active) schedule(500);
+    });
+    schedule(2_000 + Math.random() * 3_000);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      appStateSub.remove();
+      refreshInventoryRef.current = () => {};
+      stockRemovals.clear();
+      soldOutAnimationsRef.current.forEach(anim => anim.stopAnimation());
+      soldOutAnimationsRef.current.clear();
+      setSoldOutItems(new Set());
+      setIsConnected(false);
+    };
+  }, [inventoryListId, inventoryDropId, dropStatus, isExpired, scheduleProductUpdate, loadUserBookings, stockRemovals, handleDropUpdate]);
 
   useEffect(() => {
     if (!drop) return;
@@ -1301,7 +1392,7 @@ export default function DropDetailsScreen() {
         showsVerticalScrollIndicator={false}
         snapToInterval={height}
         decelerationRate="fast"
-        removeClippedSubviews={true}
+        removeClippedSubviews={Platform.OS === 'ios'}
         maxToRenderPerBatch={2}
         windowSize={3}
         initialNumToRender={1}

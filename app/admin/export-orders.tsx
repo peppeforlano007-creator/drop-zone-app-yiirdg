@@ -498,11 +498,28 @@ export default function ExportOrdersScreen() {
 
       // 1. Carica tutti i prodotti della lista fornitore
       console.log('[ExportOrders] Loading products for supplier_list_id:', drop.supplier_list_id);
-      const { data: productsData, error: productsError } = await supabase
-        .from('products')
-        .select('id, name, lot, stock, available_sizes, available_colors, sku, description, image_url, additional_images, original_price, condition, category, brand')
-        .eq('supplier_list_id', drop.supplier_list_id)
-        .order('created_at', { ascending: true });
+      // Il server restituisce al massimo 1000 righe per richiesta: leggi tutto a pagine.
+      const fetchAllPages = async (build: (from: number, to: number) => any) => {
+        const all: any[] = [];
+        const PAGE = 1000;
+        for (let from = 0; ; from += PAGE) {
+          const { data, error } = await build(from, from + PAGE - 1);
+          if (error) return { data: null as any[] | null, error };
+          all.push(...(data || []));
+          if (!data || data.length < PAGE) break;
+        }
+        return { data: all, error: null };
+      };
+
+      const { data: productsData, error: productsError } = await fetchAllPages((from, to) =>
+        supabase
+          .from('products')
+          .select('id, name, lot, stock, available_sizes, available_colors, sku, description, image_url, additional_images, original_price, condition, category, brand')
+          .eq('supplier_list_id', drop.supplier_list_id)
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, to)
+      );
 
       if (productsError) {
         Alert.alert('Errore', `Impossibile caricare i prodotti: ${productsError.message}`);
@@ -517,11 +534,15 @@ export default function ExportOrdersScreen() {
 
       // 2. Carica le prenotazioni confermate/completate del drop
       console.log('[ExportOrders] Loading bookings for drop:', drop.id);
-      const { data: bookings, error: bookingsError } = await supabase
-        .from('bookings')
-        .select('product_id, selected_size, selected_color')
-        .eq('drop_id', drop.id)
-        .in('status', ['confirmed', 'completed']);
+      const { data: bookings, error: bookingsError } = await fetchAllPages((from, to) =>
+        supabase
+          .from('bookings')
+          .select('id, product_id, selected_size, selected_color')
+          .eq('drop_id', drop.id)
+          .in('status', ['confirmed', 'completed'])
+          .order('id', { ascending: true })
+          .range(from, to)
+      );
 
       if (bookingsError) {
         Alert.alert('Errore', `Impossibile caricare le prenotazioni: ${bookingsError.message}`);

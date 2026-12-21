@@ -10,3 +10,4 @@
 - [Drop completion](drop-completion.md): SQL finalize in batches + 5-min cron; Andria repaired 21/12 (net €18,164.24)
 - [Supplier image links](supplier-image-links.md): Amazon page links in immagini_aggiuntive caused blank photos; filtered
 - [Drop payment mode](drop-payment-mode.md): cod/card/both per drop + forced update gate, 2.8.17 not published; card OK given 21/12
+- [Drop scale fixes](drop-scale-fixes.md): 21/12 fix big drop: SQL notifica 5min live, polling delta/export/foto in 2.8.17
