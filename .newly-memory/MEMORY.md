@@ -12,3 +12,4 @@
 - [Drop payment mode](drop-payment-mode.md): cod/card/both per drop + forced update gate, 2.8.17 not published; card OK given 21/12
 - [Drop scale fixes](drop-scale-fixes.md): 21/12 fix big drop: SQL notifica 5min live, polling delta/export/foto in 2.8.17
 - [Drop end from activation](drop-end-from-activation.md): durata drop parte dalla prima attivazione (trigger server, 21/12)
+- [Feed photo display](feed-photo-display.md): foto intere su bianco, pill Ingrandisci, zoom galleria (22/12), non verificato
