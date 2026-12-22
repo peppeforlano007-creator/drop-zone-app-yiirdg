@@ -436,7 +436,8 @@ export default function EnhancedProductCard({
               recyclingKey={product.id}
               source={{ uri: mainImageUrl }}
               style={styles.image}
-              contentFit={IMAGE_LOADING_CONFIG.resizeMode}
+              // Whole photo, never cropped: the white card blends with suppliers' white backgrounds.
+              contentFit="contain"
               cachePolicy="memory-disk"
               transition={0}
               onLoad={() => {
@@ -476,15 +477,17 @@ export default function EnhancedProductCard({
             </Pressable>
           )}
 
-          {hasMultipleImages && (
-            <View style={styles.imageIndicator}>
-              <IconSymbol 
-                ios_icon_name="photo.stack" 
-                android_material_icon_name="collections" 
-                size={18} 
-                color={colors.background} 
+          {hasValidImage && !imageError && (
+            <View style={styles.imageIndicator} pointerEvents="none" testID="feed-photo-zoom-hint">
+              <IconSymbol
+                ios_icon_name="arrow.up.left.and.arrow.down.right"
+                android_material_icon_name="open-in-full"
+                size={14}
+                color="#FFF"
               />
-              <Text style={styles.imageCount}>{imageUrls.length}</Text>
+              <Text style={styles.imageCount}>
+                {hasMultipleImages ? `Ingrandisci · ${imageUrls.length} foto` : 'Ingrandisci'}
+              </Text>
             </View>
           )}
 
@@ -881,7 +884,7 @@ const styles = StyleSheet.create({
     width: '100%',
     height: SCREEN_HEIGHT * 0.42,
     position: 'relative',
-    backgroundColor: colors.backgroundSecondary,
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -894,8 +897,6 @@ const styles = StyleSheet.create({
   image: {
     width: '100%',
     height: '100%',
-    aspectRatio: STANDARD_IMAGE_TEMPLATE.aspectRatio,
-    alignSelf: 'center',
   },
   imagePlaceholder: {
     width: '100%',
@@ -921,19 +922,19 @@ const styles = StyleSheet.create({
   },
   imageIndicator: {
     position: 'absolute',
-    top: 16,
-    left: 20,
-    backgroundColor: 'rgba(0, 0, 0, 0.75)',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    bottom: 20,
+    right: 16,
+    backgroundColor: 'rgba(0, 0, 0, 0.72)',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: 16,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
     zIndex: 5,
   },
   imageCount: {
-    color: colors.background,
+    color: '#FFF',
     fontSize: 12,
     fontWeight: '700',
   },

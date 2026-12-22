@@ -2,7 +2,6 @@
 import React, { useState, useRef } from 'react';
 import {
   View,
-  Image,
   StyleSheet,
   Dimensions,
   FlatList,
@@ -14,6 +13,8 @@ import {
 import { IconSymbol } from './IconSymbol';
 import { colors } from '@/styles/commonStyles';
 import * as Haptics from 'expo-haptics';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import ZoomableImage from './ZoomableImage';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
@@ -49,6 +50,7 @@ export default function ImageGallery({
   }).current;
 
   const [failed, setFailed] = useState<Record<string, boolean>>({});
+  const [zoomed, setZoomed] = useState(false);
 
   const renderImage = ({ item }: { item: string }) => (
     <View style={styles.imageContainer}>
@@ -63,10 +65,11 @@ export default function ImageGallery({
           <Text style={styles.failedText}>Foto non disponibile</Text>
         </View>
       ) : (
-        <Image
-          source={{ uri: item }}
-          style={styles.image}
-          resizeMode="contain"
+        <ZoomableImage
+          uri={item}
+          width={SCREEN_WIDTH}
+          height={SCREEN_HEIGHT}
+          onZoomChange={setZoomed}
           onError={() => setFailed(prev => ({ ...prev, [item]: true }))}
         />
       )}
@@ -80,8 +83,8 @@ export default function ImageGallery({
       animationType="fade"
       onRequestClose={handleClose}
     >
-      <View style={styles.container}>
-        <Pressable style={styles.closeButton} onPress={handleClose}>
+      <GestureHandlerRootView style={styles.container}>
+        <Pressable style={styles.closeButton} testID="gallery-close" onPress={handleClose}>
           <View style={styles.closeButtonInner}>
             <IconSymbol 
               ios_icon_name="xmark" 
@@ -99,6 +102,7 @@ export default function ImageGallery({
           keyExtractor={(item, index) => `${item}-${index}`}
           horizontal
           pagingEnabled
+          scrollEnabled={!zoomed}
           showsHorizontalScrollIndicator={false}
           onViewableItemsChanged={onViewableItemsChanged}
           viewabilityConfig={viewabilityConfig}
@@ -129,7 +133,15 @@ export default function ImageGallery({
             />
           ))}
         </View>
-      </View>
+
+        {!zoomed && (
+          <View style={styles.zoomHint} pointerEvents="none" testID="gallery-zoom-hint">
+            <Text style={styles.zoomHintText}>
+              {images.length > 1 ? 'Scorri per le altre foto · ' : ''}Pizzica o tocca due volte per ingrandire
+            </Text>
+          </View>
+        )}
+      </GestureHandlerRootView>
     </Modal>
   );
 }
@@ -154,9 +166,17 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  image: {
-    width: SCREEN_WIDTH,
-    height: SCREEN_HEIGHT,
+  zoomHint: {
+    position: 'absolute',
+    bottom: 90,
+    left: 20,
+    right: 20,
+    alignItems: 'center',
+  },
+  zoomHintText: {
+    fontSize: 13,
+    color: colors.textSecondary,
+    textAlign: 'center',
   },
   closeButton: {
     position: 'absolute',
