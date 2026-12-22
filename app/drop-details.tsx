@@ -19,6 +19,30 @@ import { useDropInterest } from '@/contexts/DropInterestContext';
 import EnhancedProductCard from '@/components/EnhancedProductCard';
 import * as Haptics from 'expo-haptics';
 import * as Network from 'expo-network';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+// Last article seen in each drop, kept on the phone so leaving and coming back resumes there.
+const FEED_POSITION_KEY = (dropId: string) => `dropFeedPos:${dropId}`;
+const FEED_POSITION_MAX_AGE = 14 * 24 * 60 * 60 * 1000;
+type SavedFeedPosition = { id: string; index: number; at: number };
+
+async function readFeedPosition(dropId: string): Promise<SavedFeedPosition | null> {
+  try {
+    const raw = await AsyncStorage.getItem(FEED_POSITION_KEY(dropId));
+    if (!raw) return null;
+    const saved = JSON.parse(raw) as SavedFeedPosition;
+    if (typeof saved?.id !== 'string' || typeof saved.index !== 'number' || Date.now() - saved.at > FEED_POSITION_MAX_AGE) return null;
+    return saved;
+  } catch {
+    return null;
+  }
+}
+
+function writeFeedPosition(dropId: string, id: string, index: number) {
+  AsyncStorage.setItem(FEED_POSITION_KEY(dropId), JSON.stringify({ id, index, at: Date.now() })).catch(() => {});
+}
+
+const formatCount = (n: number) => n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
 import { computeDropDiscount } from '@/utils/dropHelpers';
 import * as CardCheckout from '@/utils/bookingCardCheckout';
 import { getCardCheckoutKey, payAndBookWithCard, cardCheckFailed } from '@/utils/bookingCardCheckout';
@@ -158,6 +182,15 @@ export default function DropDetailsScreen() {
   const catalogueCompleteRef = useRef(false);
   const deepLinkTargetRef = useRef(scrollToProductId);
   deepLinkTargetRef.current = scrollToProductId;
+  // The drop whose catalogue is on screen: later reloads of it run silently in place.
+  const loadedDropRef = useRef<string | null>(null);
+  const resumePendingRef = useRef(false);
+  const [resumedAt, setResumedAt] = useState<number | null>(null);
+  const resumeOpacity = useRef(new Animated.Value(0)).current;
+  const feedFilteredRef = useRef(false);
+  feedFilteredRef.current = isFeedFiltered;
+  const savePositionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingPosition = useRef<(() => void) | null>(null);
   const bookingRequests = useRef(new Set<string>());
   // Set only for users the server enrolled in the card test, on builds that have
   // Stripe. Everyone else never sees a difference: booking stays as it is.
@@ -179,9 +212,21 @@ export default function DropDetailsScreen() {
       return;
     }
 
-    setInitialProductIndex(visibleProduct.current.index);
-    setLoading(true);
-    setCatalogueError(false);
+    // Already showing this drop (a refresh after booking, a session renewal): update
+    // in place, with no spinner and without moving the feed.
+    const silent = loadedDropRef.current === String(dropId) && productsRef.current.length > 0;
+    if (!silent) {
+      if (!visibleProduct.current.id && !deepLinkTargetRef.current) {
+        const saved = await readFeedPosition(String(dropId));
+        if (saved && saved.index > 0 && !visibleProduct.current.id) {
+          visibleProduct.current = { id: saved.id, index: saved.index };
+          resumePendingRef.current = true;
+        }
+      }
+      setInitialProductIndex(visibleProduct.current.index);
+      setLoading(true);
+      setCatalogueError(false);
+    }
     try {
       const pickup = user?.id ? await loadActiveProfilePickup(supabase, user.id) : null;
       if (!pickup) {
@@ -283,12 +328,15 @@ export default function DropDetailsScreen() {
 
       // Show the first page as soon as it has its variants, then the whole
       // catalogue. Deep links wait for the whole list so positioning is exact.
-      catalogueCompleteRef.current = false;
+      // A resumed position past the first page also waits, so it lands on the exact article.
+      if (!silent) catalogueCompleteRef.current = false;
       inventorySinceRef.current = new Date(Date.now() - 2 * 60_000).toISOString();
       let catalogueDone = false;
       const availableProducts = await loadDropFeedProducts<ProductData>(
         supabase, dropData.supplier_list_id, showAllProducts,
-        deepLinkTargetRef.current ? undefined : page => {
+        silent || deepLinkTargetRef.current ? undefined : page => {
+          const target = visibleProduct.current.id;
+          if (target && !page.some(product => product.id === target)) return;
           withProductVariants(page).then(first => {
             if (catalogueDone) return;
             setProducts(first);
@@ -300,9 +348,11 @@ export default function DropDetailsScreen() {
       catalogueDone = true;
       setProducts(complete);
       catalogueCompleteRef.current = true;
+      loadedDropRef.current = String(dropId);
     } catch (error) {
       console.error('❌ Error in loadDropDetails:', error);
-      setCatalogueError(true);
+      // A failed background refresh keeps the feed the customer is scrolling.
+      if (!silent) setCatalogueError(true);
     } finally {
       setLoading(false);
     }
@@ -317,6 +367,8 @@ export default function DropDetailsScreen() {
     visibleProduct.current = { id: null, index: 0 };
     unfilteredPosition.current = { id: null, index: 0 };
     deepLinkHandled.current = null;
+    resumePendingRef.current = false;
+    setResumedAt(null);
   }, [dropId]);
 
   const loadUserBookings = useCallback(async () => {
@@ -346,7 +398,7 @@ export default function DropDetailsScreen() {
     } catch (error) {
       console.error('❌ Error in loadUserBookings:', error);
     }
-  }, [user, dropId]);
+  }, [user?.id, dropId]); // id only: a session renewal must not reload the drop
 
   useEffect(() => {
     loadDropDetails();
@@ -439,7 +491,15 @@ export default function DropDetailsScreen() {
   // If the visible article disappears, use the next surviving page (or the last).
   useEffect(() => {
     if (loading || !filteredProducts.length) return;
+    // While later pages are still loading, an article not yet in the list keeps its place
+    // instead of being clamped to the end of the first page.
+    const targetId = visibleProduct.current.id;
+    if (!catalogueCompleteRef.current && targetId && !filteredProducts.some(product => product.id === targetId)) return;
     let index = feedPosition(filteredProducts, visibleProduct.current.id, visibleProduct.current.index);
+    if (resumePendingRef.current && catalogueCompleteRef.current && !isFeedFiltered) {
+      resumePendingRef.current = false;
+      if (index > 0) setResumedAt(index);
+    }
     let needsPositioning = index !== visibleProduct.current.index;
     const linkKey = `${dropId}:${scrollToProductId}`;
     if (scrollToProductId && deepLinkHandled.current !== linkKey && !isFeedFiltered) {
@@ -1082,8 +1142,56 @@ export default function DropDetailsScreen() {
     if (visible) {
       visibleProduct.current = { id: visible.item.id, index: visible.index };
       setCurrentProductIndex(visible.index);
+      // Remember the place in the full feed only (not inside a search or category).
+      const currentDrop = loadedDropRef.current;
+      if (!feedFilteredRef.current && currentDrop && catalogueCompleteRef.current) {
+        if (savePositionTimer.current) clearTimeout(savePositionTimer.current);
+        const { id, index } = visibleProduct.current;
+        pendingPosition.current = id ? () => writeFeedPosition(currentDrop, id, index) : null;
+        savePositionTimer.current = setTimeout(() => {
+          pendingPosition.current?.();
+          pendingPosition.current = null;
+        }, 800);
+      }
     }
   }, []);
+
+  // Leaving the drop right after a swipe still saves where the customer stopped.
+  useEffect(() => () => {
+    if (savePositionTimer.current) clearTimeout(savePositionTimer.current);
+    pendingPosition.current?.();
+  }, []);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', state => {
+      if (state !== 'active' && pendingPosition.current) {
+        pendingPosition.current();
+        pendingPosition.current = null;
+      }
+    });
+    return () => sub.remove();
+  }, []);
+
+  // "Ripreso dall'articolo…" fades in, stays a few seconds, then fades out.
+  useEffect(() => {
+    if (resumedAt === null) return;
+    Animated.timing(resumeOpacity, { toValue: 1, duration: 200, useNativeDriver: true }).start();
+    const timer = setTimeout(() => {
+      Animated.timing(resumeOpacity, { toValue: 0, duration: 150, useNativeDriver: true })
+        .start(() => setResumedAt(null));
+    }, 6000);
+    return () => clearTimeout(timer);
+  }, [resumedAt, resumeOpacity]);
+
+  const backToStart = useCallback(() => {
+    Haptics.selectionAsync().catch(() => {});
+    const first = filteredProducts[0];
+    visibleProduct.current = { id: first?.id ?? null, index: 0 };
+    setCurrentProductIndex(0);
+    flatListRef.current?.scrollToOffset({ offset: 0, animated: false });
+    if (first && dropId) writeFeedPosition(String(dropId), first.id, 0);
+    resumeOpacity.setValue(0);
+    setResumedAt(null);
+  }, [filteredProducts, dropId, resumeOpacity]);
   const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 60 }).current;
 
   const renderProduct = useCallback(({ item }: { item: ProductData }) => {
@@ -1574,6 +1682,19 @@ export default function DropDetailsScreen() {
               </Pressable>
             </View>
           )}
+          {resumedAt !== null && !searchOpen && (
+            <Animated.View style={[styles.resumeNotice, { opacity: resumeOpacity }]} testID="feed-resume-notice">
+              <MaterialCommunityIcons name="bookmark-outline" size={16} color={colors.text} />
+              <Text style={styles.resumeNoticeText} numberOfLines={2}>
+                Ripreso dall&apos;articolo {formatCount(resumedAt + 1)} di {formatCount(filteredProducts.length)}
+              </Text>
+              <Pressable onPress={backToStart} testID="feed-back-to-start" hitSlop={6}
+                style={({ pressed }) => [styles.resumeNoticeButton, pressed && { opacity: 0.65 }]}
+                accessibilityRole="button" accessibilityLabel="Torna al primo articolo del drop">
+                <Text style={styles.resumeNoticeButtonText}>Torna all&apos;inizio</Text>
+              </Pressable>
+            </Animated.View>
+          )}
         </SafeAreaView>
       </View>
 
@@ -1656,7 +1777,11 @@ const styles = StyleSheet.create({
   savedCardText: { flex: 1, color: colors.text, fontSize: 13, fontWeight: '600' },
   savedCardRemove: { minWidth: 44, minHeight: 44, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' },
   savedCardRemoveText: { color: '#E11D48', fontSize: 13, fontWeight: '700' },
-  feedControls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginHorizontal: 16, marginTop: 6 },
+  resumeNotice: { flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: 16, marginTop: 8, paddingLeft: 12, paddingRight: 4, minHeight: 44, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.97)', borderWidth: 1, borderColor: colors.border },
+  resumeNoticeText: { flex: 1, color: colors.text, fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  resumeNoticeButton: { minHeight: 36, paddingHorizontal: 12, borderRadius: 18, justifyContent: 'center', backgroundColor: colors.primary },
+  resumeNoticeButtonText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  feedControls: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginHorizontal: 16, marginTop: 6 },
   feedCounter: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 16, backgroundColor: 'rgba(0,0,0,0.65)', flexShrink: 1 },
   feedCounterText: { color: '#FFF', fontSize: 12, fontWeight: '700', fontVariant: ['tabular-nums'] },
   feedFilterGroup: { flexDirection: 'row', alignItems: 'center', maxWidth: '58%', borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.95)', borderWidth: 1, borderColor: colors.border },
