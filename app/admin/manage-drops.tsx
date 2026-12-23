@@ -21,8 +21,13 @@ import React, { useState, useEffect } from 'react';
 import * as Haptics from 'expo-haptics';
 import { supabase } from '@/app/integrations/supabase/client';
 import { PAYMENT_MODE_LABELS, type DropPaymentMode } from '@/components/PaymentModePicker';
-import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { parseAnnouncedDate, toAnnouncedDateValue, formatAnnouncedLong, formatAnnouncedShort } from '@/utils/dropAnnouncement';
+
+// Loaded only when the admin opens the date sheet, so app startup never depends on it.
+function AnnounceDatePicker(props: any) {
+  const Picker = require('@react-native-community/datetimepicker').default;
+  return <Picker {...props} />;
+}
 
 interface Drop {
   id: string;
@@ -101,11 +106,12 @@ export default function ManageDropsScreen() {
 
   const pickAnnounceDateAndroid = () => {
     if (!announceModal) return;
+    const { DateTimePickerAndroid } = require('@react-native-community/datetimepicker');
     DateTimePickerAndroid.open({
       value: announceModal.date,
       mode: 'date',
       minimumDate: startOfToday(),
-      onChange: (event, selected) => {
+      onChange: (event: any, selected?: Date) => {
         if (event.type === 'set' && selected) {
           setAnnounceModal(prev => (prev ? { ...prev, date: selected } : prev));
         }
@@ -1103,14 +1109,14 @@ export default function ManageDropsScreen() {
             </Text>
             {announceModal && (
               Platform.OS === 'ios' ? (
-                <DateTimePicker
+                <AnnounceDatePicker
                   value={announceModal.date}
                   mode="date"
                   display="inline"
                   locale="it-IT"
                   minimumDate={startOfToday()}
                   accentColor={colors.primary}
-                  onChange={(_, selected) => {
+                  onChange={(_: any, selected?: Date) => {
                     if (selected) setAnnounceModal(prev => (prev ? { ...prev, date: selected } : prev));
                   }}
                 />
