@@ -63,8 +63,9 @@ export default function BookingsScreen() {
   const [statusFilter, setStatusFilter] = useState<'all' | 'confirmed' | 'cancelled' | 'completed' | 'returned'>('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'pending' | 'authorized' | 'captured' | 'failed' | 'refunded'>('all');
 
-  const [dropFilter, setDropFilter] = useState<string>('all');
-  const [pickupFilter, setPickupFilter] = useState<string>('all');
+  // Empty list = all. Several ids = the totals add those drops / points together.
+  const [dropFilter, setDropFilter] = useState<string[]>([]);
+  const [pickupFilter, setPickupFilter] = useState<string[]>([]);
   const [picker, setPicker] = useState<PickerKind>(null);
 
   // Options come from the bookings themselves (first appearance = most recent first).
@@ -78,18 +79,34 @@ export default function BookingsScreen() {
     bookings.forEach(b => { if (b.pickup_point_id && !map.has(b.pickup_point_id)) map.set(b.pickup_point_id, b.pickup_point_name || 'N/A'); });
     return Array.from(map, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
   }, [bookings]);
-  const dropLabel = dropFilter === 'all' ? 'Tutti i drop' : dropOptions.find(o => o.id === dropFilter)?.name ?? 'Drop';
-  const pickupLabel = pickupFilter === 'all' ? 'Tutti i punti' : pickupOptions.find(o => o.id === pickupFilter)?.name ?? 'Punto';
+  const dropLabel = dropFilter.length === 0
+    ? 'Tutti i drop'
+    : dropFilter.length === 1
+      ? dropOptions.find(o => o.id === dropFilter[0])?.name ?? 'Drop'
+      : `${dropFilter.length} drop`;
+  const pickupLabel = pickupFilter.length === 0
+    ? 'Tutti i punti'
+    : pickupFilter.length === 1
+      ? pickupOptions.find(o => o.id === pickupFilter[0])?.name ?? 'Punto'
+      : `${pickupFilter.length} punti`;
+
+  const toggleFilterId = (kind: 'drop' | 'pickup', id: string) => {
+    const setter = kind === 'drop' ? setDropFilter : setPickupFilter;
+    if (id === 'all') { setter([]); return; }
+    setter(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  };
 
   const filterBookings = useCallback(() => {
     let filtered = bookings;
 
-    if (dropFilter !== 'all') {
-      filtered = filtered.filter(booking => booking.drop_id === dropFilter);
+    if (dropFilter.length > 0) {
+      const ids = new Set(dropFilter);
+      filtered = filtered.filter(booking => ids.has(booking.drop_id));
     }
 
-    if (pickupFilter !== 'all') {
-      filtered = filtered.filter(booking => booking.pickup_point_id === pickupFilter);
+    if (pickupFilter.length > 0) {
+      const ids = new Set(pickupFilter);
+      filtered = filtered.filter(booking => !!booking.pickup_point_id && ids.has(booking.pickup_point_id));
     }
 
     if (statusFilter !== 'all') {
@@ -497,11 +514,12 @@ export default function BookingsScreen() {
 
         <View style={styles.dropdownRow}>
           {([
-            { kind: 'drop' as const, label: dropLabel, active: dropFilter !== 'all', icon: 'bolt.fill', mat: 'flash-on' },
-            { kind: 'pickup' as const, label: pickupLabel, active: pickupFilter !== 'all', icon: 'mappin.circle.fill', mat: 'location-on' },
+            { kind: 'drop' as const, label: dropLabel, active: dropFilter.length > 0, icon: 'bolt.fill', mat: 'flash-on' },
+            { kind: 'pickup' as const, label: pickupLabel, active: pickupFilter.length > 0, icon: 'mappin.circle.fill', mat: 'location-on' },
           ]).map(d => (
             <Pressable
               key={d.kind}
+              testID={`bookings-filter-${d.kind}`}
               style={[styles.dropdownButton, d.active && styles.dropdownButtonActive]}
               onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setPicker(d.kind); }}
             >
@@ -528,20 +546,29 @@ export default function BookingsScreen() {
           <Pressable style={styles.modalBackdrop} onPress={() => setPicker(null)}>
             <Pressable style={styles.modalSheet} onPress={() => {}}>
               <Text style={styles.modalTitle}>{picker === 'drop' ? 'Filtra per drop' : 'Filtra per punto di ritiro'}</Text>
+              <Text style={styles.modalHint}>Puoi sceglierne più di uno: i totali li sommano.</Text>
               <FlatList
                 data={[{ id: 'all', name: picker === 'drop' ? 'Tutti i drop' : 'Tutti i punti di ritiro' }, ...(picker === 'drop' ? dropOptions : pickupOptions)]}
                 keyExtractor={(o) => o.id}
                 renderItem={({ item }) => {
-                  const selected = (picker === 'drop' ? dropFilter : pickupFilter) === item.id;
+                  const current = picker === 'drop' ? dropFilter : pickupFilter;
+                  const selected = item.id === 'all' ? current.length === 0 : current.includes(item.id);
                   return (
                     <Pressable
+                      testID={`bookings-filter-option-${item.id}`}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: selected }}
                       style={[styles.modalOption, selected && styles.modalOptionSelected]}
                       onPress={() => {
                         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                        if (picker === 'drop') setDropFilter(item.id); else setPickupFilter(item.id);
-                        setPicker(null);
+                        if (picker) toggleFilterId(picker, item.id);
                       }}
                     >
+                      <View style={[styles.checkbox, selected && styles.checkboxSelected]}>
+                        {selected && (
+                          <IconSymbol ios_icon_name="checkmark" android_material_icon_name="check" size={14} color="#fff" />
+                        )}
+                      </View>
                       <Text style={[styles.modalOptionText, selected && { color: colors.primary, fontWeight: '700' }]} numberOfLines={2}>
                         {item.name}
                       </Text>
@@ -549,6 +576,18 @@ export default function BookingsScreen() {
                   );
                 }}
               />
+              <Pressable
+                testID="bookings-filter-done"
+                style={({ pressed }) => [styles.modalDone, pressed && { opacity: 0.8 }]}
+                onPress={() => setPicker(null)}
+              >
+                <Text style={styles.modalDoneText}>
+                  {(() => {
+                    const n = (picker === 'drop' ? dropFilter : pickupFilter).length;
+                    return n === 0 ? 'Mostra tutti' : `Mostra ${n} selezionat${n === 1 ? 'o' : 'i'}`;
+                  })()}
+                </Text>
+              </Pressable>
             </Pressable>
           </Pressable>
         </Modal>
@@ -743,10 +782,43 @@ const styles = StyleSheet.create({
     color: colors.text,
     marginBottom: 8,
   },
+  modalHint: {
+    fontSize: 13,
+    color: colors.textSecondary,
+    marginBottom: 8,
+  },
   modalOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
     paddingVertical: 12,
     paddingHorizontal: 8,
     borderRadius: 8,
+  },
+  checkbox: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  checkboxSelected: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  modalDone: {
+    marginTop: 12,
+    paddingVertical: 14,
+    borderRadius: 12,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+  },
+  modalDoneText: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '700',
   },
   modalOptionSelected: {
     backgroundColor: colors.card,
