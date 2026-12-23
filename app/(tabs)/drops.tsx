@@ -264,6 +264,7 @@ export default function DropsScreen() {
           start_time,
           end_time,
           status,
+          announced_activation_date,
           supplier_list_id,
           created_at,
           updated_at,

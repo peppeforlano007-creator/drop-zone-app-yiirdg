@@ -11,6 +11,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useDropInterest } from '@/contexts/DropInterestContext';
 import { supabase } from '@/app/integrations/supabase/client';
 import { useDropOrderCount, formatProductsOrdered } from '@/hooks/useDropOrderCount';
+import { parseAnnouncedDate, announcedCountdown, announcedPill, INTEREST_PILL, INTEREST_BADGE } from '@/utils/dropAnnouncement';
 
 interface DropCardProps {
   drop: {
@@ -22,6 +23,7 @@ interface DropCardProps {
     start_time: string;
     end_time: string;
     status: string;
+    announced_activation_date?: string | null;
     description?: string | null;
     final_discount_percentage?: number;
     pickup_point_id?: string;
@@ -81,7 +83,9 @@ export default function DropCard({ drop, deliveryMinDays, deliveryMaxDays }: Dro
     const updateTimer = () => {
       const nonActiveStatuses = ['pending_approval', 'inactive', 'approved'];
       if (nonActiveStatuses.includes(drop.status)) {
-        setTimeRemaining('A breve');
+        // Announced date: countdown to it. Otherwise we are still collecting interest.
+        const announced = parseAnnouncedDate(drop.announced_activation_date);
+        setTimeRemaining(announced ? announcedCountdown(announced) : INTEREST_BADGE);
         return;
       }
 
@@ -124,7 +128,7 @@ export default function DropCard({ drop, deliveryMinDays, deliveryMaxDays }: Dro
     const interval = setInterval(updateTimer, 60000); // Update every minute
 
     return () => clearInterval(interval);
-  }, [drop.end_time, drop.status]);
+  }, [drop.end_time, drop.status, drop.announced_activation_date]);
 
   const handlePress = () => {
     console.log('[DropCard] pressed drop:', drop.id, 'name:', drop.name, 'status:', drop.status);
@@ -279,8 +283,14 @@ export default function DropCard({ drop, deliveryMinDays, deliveryMaxDays }: Dro
   };
   // Fall back to a generic grey badge for any unknown status
   const statusBadge = statusBadgeMap[drop.status] ?? { text: String(drop.status ?? ''), color: '#6B7280' };
-  const badgeText = statusBadge?.text ?? '';
-  const badgeColor = statusBadge?.color ?? '#6B7280';
+  // Not active yet: two phases, collecting interest or activation date announced.
+  const announcedDate = isNonActive ? parseAnnouncedDate(drop.announced_activation_date) : null;
+  const badgeText = isNonActive
+    ? (announcedDate ? announcedPill(announcedDate) : INTEREST_PILL)
+    : (statusBadge?.text ?? '');
+  const badgeColor = isNonActive
+    ? (announcedDate ? '#16A34A' : '#2563EB')
+    : (statusBadge?.color ?? '#6B7280');
 
   const timerBadgeStyle = isCompleted ? styles.timerBadgeCompleted : styles.timerBadge;
 

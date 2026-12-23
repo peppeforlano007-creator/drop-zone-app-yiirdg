@@ -7,6 +7,7 @@ import { canBookAtPickup } from '@/utils/pickup-rules';
 import { loadActiveProfilePickup } from '@/utils/profile-pickup';
 import { mergeStockProduct, StockRemovalQueue } from '@/utils/stock-updates';
 import { useDropOrderCount, formatProductsOrdered } from '@/hooks/useDropOrderCount';
+import { parseAnnouncedDate, announcedPill, formatAnnouncedLong, INTEREST_BADGE } from '@/utils/dropAnnouncement';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supabase } from '@/app/integrations/supabase/client';
 import { IconSymbol } from '@/components/IconSymbol';
@@ -85,6 +86,7 @@ interface DropData {
   final_discount_percentage?: number | null;
   description?: string | null;
   payment_mode?: 'cod' | 'card' | 'both' | null;
+  announced_activation_date?: string | null;
   pickup_points: {
     name: string;
     city: string;
@@ -258,6 +260,7 @@ export default function DropDetailsScreen() {
           final_discount_percentage,
           description,
           payment_mode,
+          announced_activation_date,
           pickup_points (
             name,
             city
@@ -768,7 +771,8 @@ export default function DropDetailsScreen() {
     const updateTimer = () => {
       const nonActiveStatuses = ['pending_approval', 'inactive', 'approved'];
       if (nonActiveStatuses.includes(drop.status)) {
-        setTimeRemaining('Non ancora attivo');
+        const announced = parseAnnouncedDate(drop.announced_activation_date);
+        setTimeRemaining(announced ? announcedPill(announced) : INTEREST_BADGE);
         return;
       }
 
@@ -1299,6 +1303,8 @@ export default function DropDetailsScreen() {
     ? formatProductsOrdered(productsOrdered)
     : null;
 
+  const announcedDropDate = parseAnnouncedDate(drop?.announced_activation_date);
+
   if (loading) {
     return (
       <SafeAreaView style={styles.container}>
@@ -1488,7 +1494,9 @@ export default function DropDetailsScreen() {
                 color="#FFF"
               />
               <Text style={styles.approvedBannerText}>
-                Non ancora attivo — lascia il tuo Mi Interessa per aumentare le probabilità di attivarlo per il tuo punto di ritiro.
+                {announcedDropDate
+                  ? `Questo drop si attiva il ${formatAnnouncedLong(announcedDropDate)}: lascia il tuo Mi Interessa per ricevere l'avviso.`
+                  : 'Non ancora attivo — lascia il tuo Mi Interessa per aumentare le probabilità di attivarlo per il tuo punto di ritiro.'}
               </Text>
               <Pressable
                 style={[styles.bannerInterestButton, isInterested(dropId) && styles.bannerInterestButtonActive]}

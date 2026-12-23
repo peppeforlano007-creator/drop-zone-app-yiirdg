@@ -21,6 +21,8 @@ import React, { useState, useEffect } from 'react';
 import * as Haptics from 'expo-haptics';
 import { supabase } from '@/app/integrations/supabase/client';
 import { PAYMENT_MODE_LABELS, type DropPaymentMode } from '@/components/PaymentModePicker';
+import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
+import { parseAnnouncedDate, toAnnouncedDateValue, formatAnnouncedLong, formatAnnouncedShort } from '@/utils/dropAnnouncement';
 
 interface Drop {
   id: string;
@@ -39,6 +41,7 @@ interface Drop {
   deactivated_at?: string;
   description?: string | null;
   payment_mode?: DropPaymentMode | null;
+  announced_activation_date?: string | null;
   pickup_points?: {
     name: string;
     city: string;
@@ -60,10 +63,55 @@ export default function ManageDropsScreen() {
   const [editDescText, setEditDescText] = useState('');
   const [editNameModal, setEditNameModal] = useState<{ dropId: string; current: string } | null>(null);
   const [editNameText, setEditNameText] = useState('');
+  const [announceModal, setAnnounceModal] = useState<{ drop: Drop; date: Date } | null>(null);
+  const [savingAnnounce, setSavingAnnounce] = useState(false);
 
   useEffect(() => {
     loadDrops();
   }, []);
+
+  const startOfToday = () => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  };
+
+  const openAnnounceModal = (drop: Drop) => {
+    const current = parseAnnouncedDate(drop.announced_activation_date);
+    const today = startOfToday();
+    const fallback = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 3);
+    setAnnounceModal({ drop, date: current && current >= today ? current : fallback });
+  };
+
+  // Only an announcement shown to customers: it never activates the drop by itself.
+  const saveAnnouncedDate = async (value: string | null) => {
+    if (!announceModal) return;
+    const dropId = announceModal.drop.id;
+    setSavingAnnounce(true);
+    const { error } = await supabase.from('drops').update({ announced_activation_date: value } as any).eq('id', dropId);
+    setSavingAnnounce(false);
+    if (error) {
+      console.error('[ManageDrops] Error saving announced date:', error);
+      Alert.alert('Errore', 'Impossibile salvare la data. Riprova.');
+      return;
+    }
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    setDrops(prev => prev.map(d => (d.id === dropId ? { ...d, announced_activation_date: value } : d)));
+    setAnnounceModal(null);
+  };
+
+  const pickAnnounceDateAndroid = () => {
+    if (!announceModal) return;
+    DateTimePickerAndroid.open({
+      value: announceModal.date,
+      mode: 'date',
+      minimumDate: startOfToday(),
+      onChange: (event, selected) => {
+        if (event.type === 'set' && selected) {
+          setAnnounceModal(prev => (prev ? { ...prev, date: selected } : prev));
+        }
+      },
+    });
+  };
 
   const handleEditPaymentMode = (drop: Drop) => {
     if (drop.status === 'completed' || drop.status === 'expired') {
@@ -580,6 +628,8 @@ export default function ManageDropsScreen() {
     const statusIcon = getStatusIcon(drop.status);
     const canApprove = drop.status === 'pending_approval';
     const canActivate = drop.status === 'approved' || drop.status === 'inactive';
+    const canAnnounce = canActivate || drop.status === 'pending_approval';
+    const announcedDate = parseAnnouncedDate(drop.announced_activation_date);
     const canDeactivate = drop.status === 'active';
     const canComplete = drop.status === 'active';
     const canViewAnalytics = drop.status === 'active' || drop.status === 'completed';
@@ -618,6 +668,22 @@ export default function ManageDropsScreen() {
                 💳 Pagamento: {PAYMENT_MODE_LABELS[(drop.payment_mode ?? 'cod') as DropPaymentMode]} · Modifica
               </Text>
             </Pressable>
+            {canAnnounce && (
+              <Pressable
+                testID={`admin-announce-date-${drop.id}`}
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  openAnnounceModal(drop);
+                }}
+                style={styles.editDescriptionBtn}
+              >
+                <Text style={styles.editDescriptionBtnText}>
+                  {announcedDate
+                    ? `📅 Si attiva il ${formatAnnouncedShort(announcedDate)} · Modifica`
+                    : '📅 Annuncia data di attivazione'}
+                </Text>
+              </Pressable>
+            )}
             <Pressable
               onPress={() => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -1021,6 +1087,74 @@ export default function ManageDropsScreen() {
             </View>
           </View>
         </KeyboardAvoidingView>
+      </Modal>
+      {/* Announced activation date */}
+      <Modal
+        visible={announceModal !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAnnounceModal(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContainer}>
+            <Text style={styles.modalTitle}>Data di attivazione</Text>
+            <Text style={styles.modalSubtitle}>
+              I clienti vedranno "Si attiva il …" e il conto alla rovescia. È solo un annuncio: il drop va comunque attivato a mano.
+            </Text>
+            {announceModal && (
+              Platform.OS === 'ios' ? (
+                <DateTimePicker
+                  value={announceModal.date}
+                  mode="date"
+                  display="inline"
+                  locale="it-IT"
+                  minimumDate={startOfToday()}
+                  accentColor={colors.primary}
+                  onChange={(_, selected) => {
+                    if (selected) setAnnounceModal(prev => (prev ? { ...prev, date: selected } : prev));
+                  }}
+                />
+              ) : (
+                <Pressable
+                  style={[styles.modalButton, styles.modalButtonCancel, { marginVertical: 12 }]}
+                  onPress={pickAnnounceDateAndroid}
+                >
+                  <Text style={styles.modalButtonCancelText}>
+                    📅 {formatAnnouncedLong(announceModal.date)} · Cambia
+                  </Text>
+                </Pressable>
+              )
+            )}
+            {announceModal?.drop.announced_activation_date ? (
+              <Pressable
+                testID="admin-announce-clear"
+                disabled={savingAnnounce}
+                style={{ alignSelf: 'center', paddingVertical: 10 }}
+                onPress={() => saveAnnouncedDate(null)}
+              >
+                <Text style={{ color: colors.error, fontWeight: '600' }}>Togli data</Text>
+              </Pressable>
+            ) : null}
+            <View style={styles.modalActions}>
+              <Pressable
+                style={[styles.modalButton, styles.modalButtonCancel]}
+                onPress={() => setAnnounceModal(null)}
+              >
+                <Text style={styles.modalButtonCancelText}>Annulla</Text>
+              </Pressable>
+              <Pressable
+                testID="admin-announce-save"
+                disabled={savingAnnounce}
+                style={[styles.modalButton, styles.modalButtonSave]}
+                onPress={() => announceModal && saveAnnouncedDate(toAnnouncedDateValue(announceModal.date))}
+              >
+                {savingAnnounce
+                  ? <ActivityIndicator color="#fff" />
+                  : <Text style={styles.modalButtonSaveText}>Salva</Text>}
+              </Pressable>
+            </View>
+          </View>
+        </View>
       </Modal>
     </>
   );
