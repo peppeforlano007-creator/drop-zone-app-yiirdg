@@ -10,6 +10,7 @@ import { computeDropDiscount } from '@/utils/dropHelpers';
 import { useAuth } from '@/contexts/AuthContext';
 import { useDropInterest } from '@/contexts/DropInterestContext';
 import { supabase } from '@/app/integrations/supabase/client';
+import { useDropOrderCount, formatProductsOrdered } from '@/hooks/useDropOrderCount';
 
 interface DropCardProps {
   drop: {
@@ -222,6 +223,17 @@ export default function DropCard({ drop, deliveryMinDays, deliveryMaxDays }: Dro
     ? Math.min((completedValue / completedTarget) * 100, 100)
     : 0;
   const completedProgressPct = Math.floor(completedProgress);
+  // Past the maximum threshold we show "+€ max" (never the real total) plus the products ordered.
+  const isCompletedOverfunded = completedTarget > 0 && completedValue > completedTarget;
+  const isActiveOverfunded = !isCompleted && maxReservationValue > 0 && isOverfunded;
+  const productsOrdered = useDropOrderCount(
+    drop.id,
+    isCompletedOverfunded || isActiveOverfunded,
+    drop.current_value,
+  );
+  const productsOrderedText = productsOrdered != null && productsOrdered > 0
+    ? formatProductsOrdered(productsOrdered)
+    : null;
 
   // Achieved discount: prefer final_discount_percentage, then shared computeDropDiscount helper
   let achievedDiscountRaw: number | null = null;
@@ -359,6 +371,12 @@ export default function DropCard({ drop, deliveryMinDays, deliveryMaxDays }: Dro
               <Text style={[styles.progressText, { color: currentValueColor }]}>{currentValueDisplay}</Text>
               <Text style={styles.progressText}>{formatEuro(maxReservationValue)}</Text>
             </View>
+            {isActiveOverfunded && productsOrderedText && (
+              <View style={styles.productsOrderedRow} testID="drop-card-products-ordered">
+                <MaterialCommunityIcons name="package-variant-closed" size={14} color="#16A34A" />
+                <Text style={styles.productsOrderedText}>{productsOrderedText}</Text>
+              </View>
+            )}
           </View>
         </>
       )}
@@ -371,13 +389,21 @@ export default function DropCard({ drop, deliveryMinDays, deliveryMaxDays }: Dro
 
           <View style={styles.completedProgressSection}>
             <View style={styles.completedProgressHeader}>
-              <Text style={styles.completedProgressLabel}>
-                {completedValueText}
-              </Text>
-              <Text style={styles.completedProgressSeparator}>/</Text>
-              <Text style={styles.completedProgressTarget}>
-                {completedTargetText}
-              </Text>
+              {isCompletedOverfunded ? (
+                <Text style={[styles.completedProgressLabel, { color: '#16A34A' }]}>
+                  +{completedTargetText}
+                </Text>
+              ) : (
+                <>
+                  <Text style={styles.completedProgressLabel}>
+                    {completedValueText}
+                  </Text>
+                  <Text style={styles.completedProgressSeparator}>/</Text>
+                  <Text style={styles.completedProgressTarget}>
+                    {completedTargetText}
+                  </Text>
+                </>
+              )}
               <Text style={styles.completedProgressPct}>
                 {completedProgressPct}%
               </Text>
@@ -390,6 +416,12 @@ export default function DropCard({ drop, deliveryMinDays, deliveryMaxDays }: Dro
                 ]}
               />
             </View>
+            {isCompletedOverfunded && productsOrderedText && (
+              <View style={styles.productsOrderedRow} testID="drop-card-products-ordered">
+                <MaterialCommunityIcons name="package-variant-closed" size={14} color="#16A34A" />
+                <Text style={styles.productsOrderedText}>{productsOrderedText}</Text>
+              </View>
+            )}
           </View>
 
           {hasDiscountData ? (
@@ -700,6 +732,18 @@ const styles = StyleSheet.create({
   progressFooter: {
     flexDirection: 'row',
     justifyContent: 'space-between',
+  },
+  productsOrderedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 8,
+  },
+  productsOrderedText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#16A34A',
+    fontFamily: 'System',
   },
   progressText: {
     fontSize: 11,

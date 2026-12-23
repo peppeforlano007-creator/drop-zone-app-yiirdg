@@ -6,6 +6,7 @@ import { feedCategories, feedCounter, feedPosition, filterFeed, loadDropFeedProd
 import { canBookAtPickup } from '@/utils/pickup-rules';
 import { loadActiveProfilePickup } from '@/utils/profile-pickup';
 import { mergeStockProduct, StockRemovalQueue } from '@/utils/stock-updates';
+import { useDropOrderCount, formatProductsOrdered } from '@/hooks/useDropOrderCount';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supabase } from '@/app/integrations/supabase/client';
 import { IconSymbol } from '@/components/IconSymbol';
@@ -1290,6 +1291,14 @@ export default function DropDetailsScreen() {
     );
   }, [drop, userBookings, handleBook, dropId, isDropBookingDisabled, soldOutItems, cardEnabled]);
 
+  // Past the maximum threshold: show "+€ max" instead of the real total, plus the products ordered.
+  const headerMaxValue = Number(drop?.supplier_lists?.max_reservation_value ?? 0);
+  const isHeaderOverfunded = headerMaxValue > 0 && Number(drop?.current_value ?? 0) > headerMaxValue;
+  const productsOrdered = useDropOrderCount(drop?.id, isHeaderOverfunded, drop?.current_value);
+  const productsOrderedText = productsOrdered != null && productsOrdered > 0
+    ? formatProductsOrdered(productsOrdered)
+    : null;
+
   if (loading) {
     return (
       <SafeAreaView style={styles.container}>
@@ -1590,8 +1599,19 @@ export default function DropDetailsScreen() {
               <View style={styles.completedStatsRow}>
                 <View style={styles.completedStatChip}>
                   <Text style={styles.completedStatChipLabel}>Prenotato</Text>
-                  <Text style={styles.completedStatChipValue}>{completedValueFormatted}</Text>
-                  <Text style={styles.completedStatChipSub}>su {completedTargetFormatted}</Text>
+                  {isHeaderOverfunded ? (
+                    <>
+                      <Text style={[styles.completedStatChipValue, styles.overfundedValue]}>+{completedTargetFormatted}</Text>
+                      {productsOrderedText && (
+                        <Text style={styles.completedStatChipSub} testID="feed-products-ordered">{productsOrderedText}</Text>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <Text style={styles.completedStatChipValue}>{completedValueFormatted}</Text>
+                      <Text style={styles.completedStatChipSub}>su {completedTargetFormatted}</Text>
+                    </>
+                  )}
                 </View>
                 <View style={styles.completedStatDivider} />
                 <View style={styles.completedStatChip}>
@@ -1625,6 +1645,15 @@ export default function DropDetailsScreen() {
                 </View>
                 <Text style={styles.progressBarLabel}>{Math.floor(maxDiscount)}%</Text>
               </View>
+              {isHeaderOverfunded && productsOrderedText && (
+                <View style={styles.overfundedPillRow} pointerEvents="none">
+                  <View style={styles.overfundedPill} testID="feed-products-ordered">
+                    <Text style={styles.overfundedPillText}>
+                      +{completedTargetFormatted} · {productsOrderedText}
+                    </Text>
+                  </View>
+                </View>
+              )}
             </View>
           )}
           <View style={styles.feedControls} pointerEvents="box-none">
@@ -1880,6 +1909,25 @@ const styles = StyleSheet.create({
   progressBarContainer: {
     paddingHorizontal: 32,
     paddingTop: 8,
+  },
+  overfundedValue: {
+    color: '#4ADE80',
+  },
+  overfundedPillRow: {
+    alignItems: 'center',
+    marginTop: 6,
+  },
+  overfundedPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: 'rgba(22, 163, 74, 0.92)',
+  },
+  overfundedPillText: {
+    color: '#FFF',
+    fontSize: 11,
+    fontWeight: '700',
+    fontFamily: 'System',
   },
   progressBarWrapper: {
     flexDirection: 'row',
