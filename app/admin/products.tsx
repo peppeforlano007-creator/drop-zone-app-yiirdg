@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Stack, router } from 'expo-router';
 import {
@@ -7,6 +7,7 @@ import {
   Text,
   StyleSheet,
   ScrollView,
+  FlatList,
   Pressable,
   Alert,
   ActivityIndicator,
@@ -46,55 +47,45 @@ interface SupplierList {
   name: string;
 }
 
+type StatusKey = 'all' | 'active' | 'inactive' | 'sold_out';
+type StatusCounts = Record<StatusKey, number>;
+
+const PAGE_SIZE = 100;
+const EMPTY_COUNTS: StatusCounts = { all: 0, active: 0, inactive: 0, sold_out: 0 };
+
+// Characters that would break PostgREST's or() filter syntax are dropped from the search text.
+function cleanSearch(text: string): string {
+  return text.trim().replace(/[,()%*\\]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 export default function ProductsScreen() {
   const [products, setProducts] = useState<ProductData[]>([]);
-  const [filteredProducts, setFilteredProducts] = useState<ProductData[]>([]);
   const [supplierLists, setSupplierLists] = useState<SupplierList[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive' | 'sold_out'>('all');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<StatusKey>('all');
   const [supplierListFilter, setSupplierListFilter] = useState<string>('all');
   const [loadingMore, setLoadingMore] = useState(false);
-  const [hasMore, setHasMore] = useState(true);
+  const [hasMore, setHasMore] = useState(false);
   const [page, setPage] = useState(0);
-  const [totalCount, setTotalCount] = useState(0);
-  const PAGE_SIZE = 100;
+  const [matchCount, setMatchCount] = useState(0);
+  const [statusCounts, setStatusCounts] = useState<StatusCounts>(EMPTY_COUNTS);
+  const [grandTotal, setGrandTotal] = useState(0);
+  const requestId = useRef(0);
 
-  const filterProducts = useCallback(() => {
-    let filtered = products;
-
-    // Filter by status
-    if (statusFilter !== 'all') {
-      filtered = filtered.filter(product => product.status === statusFilter);
-    }
-
-    // Filter by supplier list
-    if (supplierListFilter !== 'all') {
-      filtered = filtered.filter(product => product.supplier_lists?.id === supplierListFilter);
-    }
-
-    // Filter by search query
-    if (searchQuery.trim()) {
-      const query = searchQuery.toLowerCase();
-      filtered = filtered.filter(product =>
-        product.name?.toLowerCase().includes(query) ||
-        product.category?.toLowerCase().includes(query) ||
-        product.supplier_lists?.name?.toLowerCase().includes(query) ||
-        product.brand?.toLowerCase().includes(query) ||
-        product.sku?.toLowerCase().includes(query)
-      );
-    }
-
-    setFilteredProducts(filtered);
-  }, [products, searchQuery, statusFilter, supplierListFilter]);
+  // Search runs on the server once typing pauses.
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(cleanSearch(searchQuery)), 400);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
   const loadSupplierLists = useCallback(async () => {
     try {
       const { data, error } = await supabase
         .from('supplier_lists')
         .select('id, name')
-        .eq('status', 'active')
         .order('name', { ascending: true });
 
       if (error) {
@@ -108,31 +99,68 @@ export default function ProductsScreen() {
     }
   }, []);
 
-  const loadProducts = useCallback(async (pageNum: number = 0, append: boolean = false) => {
+  // Applies the list and search filters (not the status) to a products query.
+  const applyBaseFilters = useCallback((query: any) => {
+    let q = query;
+    if (supplierListFilter !== 'all') {
+      q = q.eq('supplier_list_id', supplierListFilter);
+    }
+    if (debouncedSearch) {
+      const term = `%${debouncedSearch}%`;
+      q = q.or(`name.ilike.${term},category.ilike.${term},brand.ilike.${term},sku.ilike.${term}`);
+    }
+    return q;
+  }, [supplierListFilter, debouncedSearch]);
+
+  const loadCounts = useCallback(async (id: number) => {
     try {
-      if (!append) {
-        setLoading(true);
-      } else {
-        setLoadingMore(true);
-      }
-      
-      console.log(`Loading products page ${pageNum} (${pageNum * PAGE_SIZE} - ${(pageNum + 1) * PAGE_SIZE - 1}) for admin...`);
-      
+      const countFor = async (status: StatusKey) => {
+        let q = applyBaseFilters(supabase.from('products').select('id', { count: 'exact', head: true }));
+        if (status !== 'all') q = q.eq('status', status);
+        const { count } = await q;
+        return count ?? 0;
+      };
+      const totalQuery = supabase.from('products').select('id', { count: 'exact', head: true });
+      const [all, active, inactive, soldOut, total] = await Promise.all([
+        countFor('all'),
+        countFor('active'),
+        countFor('inactive'),
+        countFor('sold_out'),
+        totalQuery.then(({ count }) => count ?? 0),
+      ]);
+      if (id !== requestId.current) return;
+      setStatusCounts({ all, active, inactive, sold_out: soldOut });
+      setGrandTotal(total);
+    } catch (error) {
+      console.error('Error loading product counts:', error);
+    }
+  }, [applyBaseFilters]);
+
+  const loadProducts = useCallback(async (pageNum: number, append: boolean, id: number) => {
+    try {
+      if (append) setLoadingMore(true);
+
       const from = pageNum * PAGE_SIZE;
       const to = from + PAGE_SIZE - 1;
-      
-      // First, get all products with supplier_lists and count
-      const { data: productsData, error: productsError, count } = await supabase
-        .from('products')
-        .select(`
-          *,
-          supplier_lists (
-            id,
-            name
-          )
-        `, { count: 'exact' })
+
+      let query = applyBaseFilters(
+        supabase
+          .from('products')
+          .select(`
+            *,
+            supplier_lists (
+              id,
+              name
+            )
+          `, { count: 'exact' })
+      );
+      if (statusFilter !== 'all') query = query.eq('status', statusFilter);
+
+      const { data: productsData, error: productsError, count } = await query
         .order('created_at', { ascending: false })
         .range(from, to);
+
+      if (id !== requestId.current) return;
 
       if (productsError) {
         console.error('Error loading products:', productsError);
@@ -140,61 +168,31 @@ export default function ProductsScreen() {
         return;
       }
 
-      console.log(`Products loaded: ${productsData?.length || 0}, Total in DB: ${count}, Page: ${pageNum + 1}`);
-      
-      // Update total count
-      if (count !== null) {
-        setTotalCount(count);
-      }
+      const rows: ProductData[] = productsData || [];
+      const total = count ?? 0;
+      setMatchCount(total);
+      setHasMore(from + rows.length < total);
+      setPage(pageNum);
 
-      // Check if there are more products to load
-      setHasMore(count ? (from + PAGE_SIZE) < count : false);
-
-      // Then, get supplier profiles separately
-      if (productsData && productsData.length > 0) {
-        const supplierIds = [...new Set(productsData.map(p => p.supplier_id).filter(Boolean))];
-        
-        if (supplierIds.length > 0) {
-          const { data: profilesData, error: profilesError } = await supabase
-            .from('profiles')
-            .select('user_id, full_name')
-            .in('user_id', supplierIds);
-
-          if (!profilesError && profilesData) {
-            // Create a map of supplier_id to profile
-            const profilesMap = new Map(profilesData.map(p => [p.user_id, p]));
-            
-            // Merge the data
-            const enrichedProducts = productsData.map(product => ({
-              ...product,
-              supplier_profile: product.supplier_id ? profilesMap.get(product.supplier_id) : null
-            }));
-            
-            if (append) {
-              setProducts(prev => [...prev, ...enrichedProducts]);
-            } else {
-              setProducts(enrichedProducts);
-            }
-          } else {
-            console.error('Error loading profiles:', profilesError);
-            if (append) {
-              setProducts(prev => [...prev, ...productsData]);
-            } else {
-              setProducts(productsData);
-            }
-          }
-        } else {
-          if (append) {
-            setProducts(prev => [...prev, ...productsData]);
-          } else {
-            setProducts(productsData);
-          }
-        }
-      } else {
-        if (!append) {
-          setProducts([]);
+      // Supplier names come from profiles, fetched separately.
+      let enriched = rows;
+      const supplierIds = [...new Set(rows.map((p: any) => p.supplier_id).filter(Boolean))];
+      if (supplierIds.length > 0) {
+        const { data: profilesData, error: profilesError } = await supabase
+          .from('profiles')
+          .select('user_id, full_name')
+          .in('user_id', supplierIds);
+        if (id !== requestId.current) return;
+        if (!profilesError && profilesData) {
+          const profilesMap = new Map(profilesData.map((p: any) => [p.user_id, p]));
+          enriched = rows.map((product: any) => ({
+            ...product,
+            supplier_profile: product.supplier_id ? profilesMap.get(product.supplier_id) : null,
+          }));
         }
       }
+
+      setProducts(prev => (append ? [...prev, ...enriched] : enriched));
     } catch (error) {
       console.error('Error loading products:', error);
       errorHandler.handleError(
@@ -205,33 +203,39 @@ export default function ProductsScreen() {
         error
       );
     } finally {
-      setLoading(false);
-      setRefreshing(false);
-      setLoadingMore(false);
+      if (id === requestId.current) {
+        setLoading(false);
+        setRefreshing(false);
+        setLoadingMore(false);
+      }
     }
-  }, []);
+  }, [applyBaseFilters, statusFilter]);
 
   useEffect(() => {
     loadSupplierLists();
-    loadProducts(0, false);
-  }, [loadSupplierLists, loadProducts]);
+  }, [loadSupplierLists]);
+
+  // Any filter change starts again from the first page.
+  useEffect(() => {
+    const id = ++requestId.current;
+    setLoadingMore(false);
+    loadProducts(0, false, id);
+  }, [loadProducts]);
 
   useEffect(() => {
-    filterProducts();
-  }, [filterProducts]);
+    loadCounts(requestId.current);
+  }, [loadCounts]);
 
   const handleRefresh = () => {
     setRefreshing(true);
-    setPage(0);
-    setHasMore(true);
-    loadProducts(0, false);
+    const id = ++requestId.current;
+    loadProducts(0, false, id);
+    loadCounts(id);
   };
 
   const handleLoadMore = () => {
-    if (!loadingMore && hasMore) {
-      const nextPage = page + 1;
-      setPage(nextPage);
-      loadProducts(nextPage, true);
+    if (!loadingMore && hasMore && !loading) {
+      loadProducts(page + 1, true, requestId.current);
     }
   };
 
@@ -263,24 +267,103 @@ export default function ProductsScreen() {
 
   const getConditionColor = (_condition: string) => '#FF9800';
 
-  const handleScroll = (event: any) => {
-    const { layoutMeasurement, contentOffset, contentSize } = event.nativeEvent;
-    const paddingToBottom = 20;
-    const isCloseToBottom = layoutMeasurement.height + contentOffset.y >= contentSize.height - paddingToBottom;
-    
-    if (isCloseToBottom && !loadingMore && hasMore) {
-      handleLoadMore();
-    }
-  };
+  const formatCount = (n: number) => n.toLocaleString('it-IT');
+  const filtersActive = statusFilter !== 'all' || supplierListFilter !== 'all' || !!debouncedSearch;
 
-  if (loading) {
-    return (
-      <View style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color={colors.primary} />
-        <Text style={styles.loadingText}>Caricamento prodotti...</Text>
+  const renderProduct = ({ item: product }: { item: ProductData }) => (
+    <Pressable
+      style={({ pressed }) => [
+        styles.productCard,
+        pressed && styles.productCardPressed,
+      ]}
+      onPress={() => {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        router.push({
+          pathname: '/admin/edit-product',
+          params: { productId: product.id },
+        });
+      }}
+    >
+      <Image
+        source={{ uri: product.image_url }}
+        style={styles.productImage}
+        resizeMode="cover"
+      />
+      <View style={styles.productInfo}>
+        <View style={styles.productHeader}>
+          <Text style={styles.productName} numberOfLines={2}>
+            {product.name}
+          </Text>
+          <View style={styles.badges}>
+            <View style={[styles.statusBadge, { backgroundColor: getStatusColor(product.status) + '20' }]}>
+              <Text style={[styles.statusText, { color: getStatusColor(product.status) }]}>
+                {getStatusLabel(product.status)}
+              </Text>
+            </View>
+            <View style={[styles.conditionBadge, { backgroundColor: getConditionColor(product.condition) + '20' }]}>
+              <Text style={[styles.conditionText, { color: getConditionColor(product.condition) }]}>
+                {product.condition}
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        <Text style={styles.productSupplier}>
+          Fornitore: {product.supplier_profile?.full_name || 'N/A'}
+        </Text>
+        <Text style={styles.productList}>
+          Lista: {product.supplier_lists?.name || 'N/A'}
+        </Text>
+        {product.category && (
+          <Text style={styles.productCategory}>
+            Categoria: {product.category}
+          </Text>
+        )}
+
+        <View style={styles.productFooter}>
+          <View style={styles.priceContainer}>
+            <Text style={styles.productPrice}>€{Number(product.original_price ?? 0).toFixed(2)}</Text>
+            <Text style={styles.productStock}>Stock: {product.stock}</Text>
+          </View>
+        </View>
       </View>
-    );
-  }
+    </Pressable>
+  );
+
+  const listFooter = (
+    <>
+      {loadingMore && (
+        <View style={styles.loadingMoreContainer}>
+          <ActivityIndicator size="small" color={colors.primary} />
+          <Text style={styles.loadingMoreText}>Caricamento...</Text>
+        </View>
+      )}
+      {hasMore && !loadingMore && (
+        <Pressable
+          testID="admin-products-load-more"
+          style={({ pressed }) => [styles.loadMoreButton, pressed && styles.filterButtonPressed]}
+          onPress={handleLoadMore}
+        >
+          <Text style={styles.loadMoreButtonText}>
+            Carica altri ({formatCount(products.length)} di {formatCount(matchCount)})
+          </Text>
+        </Pressable>
+      )}
+      {!hasMore && products.length > 0 && (
+        <View style={styles.endMessageContainer}>
+          <IconSymbol
+            ios_icon_name="checkmark.circle.fill"
+            android_material_icon_name="check-circle"
+            size={24}
+            color={colors.success}
+          />
+          <Text style={styles.endMessageText}>
+            Tutti i {formatCount(matchCount)} prodotti sono stati caricati
+          </Text>
+        </View>
+      )}
+    </>
+  );
 
   return (
     <>
@@ -300,14 +383,18 @@ export default function ProductsScreen() {
               color={colors.textTertiary}
             />
             <TextInput
+              testID="admin-products-search"
               style={styles.searchInput}
               placeholder="Cerca per nome, categoria, marca, SKU..."
               placeholderTextColor={colors.textTertiary}
               value={searchQuery}
               onChangeText={setSearchQuery}
+              autoCorrect={false}
+              autoCapitalize="none"
+              returnKeyType="search"
             />
             {searchQuery.length > 0 && (
-              <Pressable onPress={() => setSearchQuery('')}>
+              <Pressable onPress={() => setSearchQuery('')} hitSlop={8}>
                 <IconSymbol
                   ios_icon_name="xmark.circle.fill"
                   android_material_icon_name="cancel"
@@ -341,19 +428,20 @@ export default function ProductsScreen() {
 
         {/* Status Filter */}
         <View style={styles.filterContainer}>
-          <ScrollView 
-            horizontal 
+          <ScrollView
+            horizontal
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.filterScrollContent}
           >
-            {[
-              { key: 'all', label: 'Tutti', count: products.length },
-              { key: 'active', label: 'Attivi', count: products.filter(p => p.status === 'active').length },
-              { key: 'inactive', label: 'Inattivi', count: products.filter(p => p.status === 'inactive').length },
-              { key: 'sold_out', label: 'Esauriti', count: products.filter(p => p.status === 'sold_out').length },
-            ].map((item) => (
+            {([
+              { key: 'all', label: 'Tutti' },
+              { key: 'active', label: 'Attivi' },
+              { key: 'inactive', label: 'Inattivi' },
+              { key: 'sold_out', label: 'Esauriti' },
+            ] as { key: StatusKey; label: string }[]).map((item) => (
               <Pressable
                 key={item.key}
+                testID={`admin-products-status-${item.key}`}
                 style={({ pressed }) => [
                   styles.filterButton,
                   statusFilter === item.key && styles.filterButtonActive,
@@ -361,7 +449,7 @@ export default function ProductsScreen() {
                 ]}
                 onPress={() => {
                   Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  setStatusFilter(item.key as any);
+                  setStatusFilter(item.key);
                 }}
               >
                 <Text
@@ -370,142 +458,88 @@ export default function ProductsScreen() {
                     statusFilter === item.key && styles.filterButtonTextActive,
                   ]}
                 >
-                  {item.label} ({item.count})
+                  {item.label} ({formatCount(statusCounts[item.key])})
                 </Text>
               </Pressable>
             ))}
           </ScrollView>
         </View>
 
-        <ScrollView
-          style={styles.container}
-          contentContainerStyle={styles.contentContainer}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={handleRefresh}
-              tintColor={colors.primary}
-            />
-          }
-          onScroll={handleScroll}
-          scrollEventThrottle={400}
-        >
-          <View style={styles.statsRow}>
-            <Text style={styles.statsText}>
-              Visualizzati: {filteredProducts.length} / {products.length} caricati / {totalCount} totali
-            </Text>
-            {hasMore && (
-              <Text style={styles.loadMoreText}>
-                Scorri per caricare altri
-              </Text>
-            )}
+        {loading ? (
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator size="large" color={colors.primary} />
+            <Text style={styles.loadingText}>Caricamento prodotti...</Text>
           </View>
-
-          {filteredProducts.length > 0 ? (
-            <>
-              {filteredProducts.map((product, index) => (
-                <Pressable
-                  key={`${product.id}-${index}`}
-                  style={({ pressed }) => [
-                    styles.productCard,
-                    pressed && styles.productCardPressed,
-                  ]}
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    router.push({
-                      pathname: '/admin/edit-product',
-                      params: { productId: product.id },
-                    });
-                  }}
-                >
-                  <Image
-                    source={{ uri: product.image_url }}
-                    style={styles.productImage}
-                    resizeMode="cover"
-                  />
-                  <View style={styles.productInfo}>
-                    <View style={styles.productHeader}>
-                      <Text style={styles.productName} numberOfLines={2}>
-                        {product.name}
-                      </Text>
-                      <View style={styles.badges}>
-                        <View style={[styles.statusBadge, { backgroundColor: getStatusColor(product.status) + '20' }]}>
-                          <Text style={[styles.statusText, { color: getStatusColor(product.status) }]}>
-                            {getStatusLabel(product.status)}
-                          </Text>
-                        </View>
-                        <View style={[styles.conditionBadge, { backgroundColor: getConditionColor(product.condition) + '20' }]}>
-                          <Text style={[styles.conditionText, { color: getConditionColor(product.condition) }]}>
-                            {product.condition}
-                          </Text>
-                        </View>
-                      </View>
-                    </View>
-
-                    <Text style={styles.productSupplier}>
-                      Fornitore: {product.supplier_profile?.full_name || 'N/A'}
-                    </Text>
-                    <Text style={styles.productList}>
-                      Lista: {product.supplier_lists?.name || 'N/A'}
-                    </Text>
-                    {product.category && (
-                      <Text style={styles.productCategory}>
-                        Categoria: {product.category}
-                      </Text>
-                    )}
-
-                    <View style={styles.productFooter}>
-                      <View style={styles.priceContainer}>
-                        <Text style={styles.productPrice}>€{product.original_price.toFixed(2)}</Text>
-                        <Text style={styles.productStock}>Stock: {product.stock}</Text>
-                      </View>
-                    </View>
-                  </View>
-                </Pressable>
-              ))}
-              {loadingMore && (
-                <View style={styles.loadingMoreContainer}>
-                  <ActivityIndicator size="small" color={colors.primary} />
-                  <Text style={styles.loadingMoreText}>Caricamento...</Text>
-                </View>
-              )}
-              {!hasMore && products.length > 0 && (
-                <View style={styles.endMessageContainer}>
-                  <IconSymbol
-                    ios_icon_name="checkmark.circle.fill"
-                    android_material_icon_name="check-circle"
-                    size={24}
-                    color={colors.success}
-                  />
-                  <Text style={styles.endMessageText}>
-                    Tutti i {totalCount} prodotti sono stati caricati
-                  </Text>
-                </View>
-              )}
-            </>
-          ) : (
-            <View style={styles.emptyState}>
-              <IconSymbol
-                ios_icon_name="cube.box"
-                android_material_icon_name="inventory"
-                size={64}
-                color={colors.textTertiary}
+        ) : (
+          <FlatList
+            testID="admin-products-list"
+            style={styles.container}
+            contentContainerStyle={styles.contentContainer}
+            data={products}
+            keyExtractor={(item) => item.id}
+            renderItem={renderProduct}
+            onEndReached={handleLoadMore}
+            onEndReachedThreshold={0.5}
+            initialNumToRender={12}
+            windowSize={9}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={handleRefresh}
+                tintColor={colors.primary}
               />
-              <Text style={styles.emptyTitle}>Nessun prodotto trovato</Text>
-              <Text style={styles.emptyText}>
-                {products.length === 0 
-                  ? 'Non ci sono ancora prodotti nel sistema. I fornitori possono importare prodotti dalla loro dashboard.'
-                  : 'Prova a modificare i filtri di ricerca'}
-              </Text>
-            </View>
-          )}
-        </ScrollView>
+            }
+            ListHeaderComponent={
+              <View style={styles.statsRow}>
+                <Text style={styles.statsText} testID="admin-products-stats">
+                  {filtersActive
+                    ? `Trovati: ${formatCount(matchCount)} su ${formatCount(grandTotal)} totali · caricati ${formatCount(products.length)}`
+                    : `Prodotti: ${formatCount(grandTotal)} totali · caricati ${formatCount(products.length)}`}
+                </Text>
+              </View>
+            }
+            ListFooterComponent={products.length > 0 ? listFooter : null}
+            ListEmptyComponent={
+              <View style={styles.emptyState}>
+                <IconSymbol
+                  ios_icon_name="cube.box"
+                  android_material_icon_name="inventory"
+                  size={64}
+                  color={colors.textTertiary}
+                />
+                <Text style={styles.emptyTitle}>Nessun prodotto trovato</Text>
+                <Text style={styles.emptyText}>
+                  {filtersActive
+                    ? 'Prova a modificare i filtri di ricerca'
+                    : 'Non ci sono ancora prodotti nel sistema. I fornitori possono importare prodotti dalla loro dashboard.'}
+                </Text>
+              </View>
+            }
+          />
+        )}
       </SafeAreaView>
     </>
   );
 }
 
 const styles = StyleSheet.create({
+  loadMoreButton: {
+    marginTop: 8,
+    marginBottom: 8,
+    paddingVertical: 14,
+    borderRadius: 12,
+    alignItems: 'center',
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  loadMoreButtonText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.primary,
+  },
   safeArea: {
     flex: 1,
     backgroundColor: colors.background,
