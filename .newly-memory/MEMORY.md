@@ -14,3 +14,4 @@
 - [Drop end from activation](drop-end-from-activation.md): durata drop parte dalla prima attivazione (trigger server, 21/12)
 - [Feed position](feed-position.md): niente ricarica su refresh sessione, ripresa per drop "Ripreso dall'articolo" (22/12), verificato iOS
 - [Feed photo display](feed-photo-display.md): foto intere su bianco, pill Ingrandisci, zoom galleria (22/12), non verificato
+- [Prodotti ordinati oltre soglia](overfunded-products-count.md): "+€ max" + N prodotti ordinati, card e feed, 2.8.17, non verificato
