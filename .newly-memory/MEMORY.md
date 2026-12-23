@@ -16,3 +16,4 @@
 - [Feed photo display](feed-photo-display.md): foto intere su bianco, pill Ingrandisci, zoom galleria (22/12), non verificato
 - [Prodotti ordinati oltre soglia](overfunded-products-count.md): "+€ max" + N prodotti ordinati, card e feed, 2.8.17, non verificato
 - [Drop announcement phases](drop-announcement-phases.md): interesse vs "Si attiva il…", data solo annuncio, 2.8.17, non verificato
+- [2.8.18 sim crash](build-2818-sim-crash.md): build 2.8.18 crasha all'avvio su simulatore iOS, 2.8.17 ok; verificare su iPhone/TestFlight
