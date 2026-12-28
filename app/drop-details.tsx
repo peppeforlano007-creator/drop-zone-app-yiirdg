@@ -16,6 +16,7 @@ import { Stack, useLocalSearchParams, router } from 'expo-router';
 import { colors } from '@/styles/commonStyles';
 import { View, Text, StyleSheet, FlatList, Dimensions, Pressable, Alert, Animated, ActivityIndicator, AppState, Platform, TextInput, Keyboard } from 'react-native';
 import ShareToGroupModal from '@/components/ShareToGroupModal';
+import { buildProductShareMessage, chooseShareTarget, shareOnWhatsApp } from '@/utils/shareProduct';
 import { useAuth } from '@/contexts/AuthContext';
 import { useDropInterest } from '@/contexts/DropInterestContext';
 import EnhancedProductCard from '@/components/EnhancedProductCard';
@@ -1266,8 +1267,20 @@ export default function DropDetailsScreen() {
           onShare={() => {
             if (!drop) return;
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            setShareProduct({ id: item.id, name: item.name });
-            setShowShareModal(true);
+            chooseShareTarget(
+              () => {
+                shareOnWhatsApp(buildProductShareMessage({
+                  name: item.name,
+                  originalPrice: Number(item.original_price),
+                  discountPct: Number(computedDropDiscount ?? drop?.current_discount ?? 0),
+                  dropName: supplierLists?.name ?? null,
+                }));
+              },
+              () => {
+                setShareProduct({ id: item.id, name: item.name });
+                setShowShareModal(true);
+              }
+            );
           }}
         />
         {isSoldOut && (
