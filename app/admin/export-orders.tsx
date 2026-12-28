@@ -50,6 +50,7 @@ interface PickupPointData {
 }
 
 interface OrderData {
+  customer_number: number | null;
   paid_by_card: boolean;
   payment_label: string;
   product_name: string;
@@ -316,6 +317,20 @@ export default function ExportOrdersScreen() {
         userPickupPointsData?.forEach(pp => pickupPointsMap.set(pp.id, pp.name));
       }
 
+      // Fixed customer number (per drop + pickup point), stored on the order items.
+      const customerNumberMap = new Map<string, number>();
+      const bookingIds = bookings.map((b: any) => b.id as string);
+      for (let i = 0; i < bookingIds.length; i += 150) {
+        const { data: chunk, error } = await supabase
+          .from('order_items')
+          .select('booking_id, customer_number')
+          .in('booking_id', bookingIds.slice(i, i + 150));
+        if (error) console.warn('[ExportOrders] Error loading customer numbers:', error.message);
+        (chunk ?? []).forEach((row: any) => {
+          if (row.booking_id && row.customer_number != null) customerNumberMap.set(row.booking_id, row.customer_number);
+        });
+      }
+
       // Create maps
       const productsMap = new Map(productsData?.map(p => [p.id, p]) || []);
       const usersMap = new Map(usersData?.map(u => [u.user_id, u]) || []);
@@ -336,6 +351,7 @@ export default function ExportOrdersScreen() {
 
         const paidByCard = booking.payment_method === 'card';
         return {
+          customer_number: customerNumberMap.get(booking.id) ?? null,
           paid_by_card: paidByCard,
           payment_label: paidByCard ? (booking.payment_status === 'captured' ? 'Carta (pagato)' : 'Carta') : 'Al ritiro',
           product_id: booking.product_id,
@@ -368,11 +384,18 @@ export default function ExportOrdersScreen() {
         };
       });
 
+      // Group rows by pickup point, then by customer number, so each box's items are together.
+      ordersArray.sort((a, b) =>
+        a.booking_pickup_point.localeCompare(b.booking_pickup_point) ||
+        (a.customer_number ?? Number.MAX_SAFE_INTEGER) - (b.customer_number ?? Number.MAX_SAFE_INTEGER)
+      );
+
       console.log('[ExportOrders] Built orders array with', ordersArray.length, 'rows');
 
       // Create Excel workbook
       const worksheet = utils.json_to_sheet(
         ordersArray.map((order, index) => ({
+          'N° Cliente': order.customer_number ?? '',
           '#': index + 1,
           'SKU': order.sku,
           'Lotto': order.lot || 'N/A',

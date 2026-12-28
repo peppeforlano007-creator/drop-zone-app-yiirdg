@@ -40,6 +40,7 @@ interface OrderItem {
   bookings?: BookingPayment | null;
   returned_to_sender?: boolean;
   returned_at?: string;
+  customer_number?: number | null;
 }
 
 interface Order {
@@ -70,6 +71,7 @@ interface CustomerOrder {
   customerPhone: string;
   customerEmail: string;
   customerOrderNumber: string;
+  customerNumber: number | null;
   items: OrderItem[];
   totalValue: number;
   effectiveStatus: 'pending' | 'ready' | 'completed';
@@ -132,6 +134,7 @@ export default function OrdersScreen() {
             user_id,
             returned_to_sender,
             returned_at,
+            customer_number,
             bookings!order_items_booking_id_fkey (payment_method,payment_status,final_price)
           )
         `)
@@ -244,11 +247,18 @@ export default function OrdersScreen() {
         if (!byUser.has(uid)) byUser.set(uid, []);
         byUser.get(uid)!.push(item);
       }
-      const userIds = Array.from(byUser.keys());
-      userIds.forEach((uid, idx) => {
+      const numberOf = (uid: string) =>
+        byUser.get(uid)!.find(i => i.customer_number != null)?.customer_number ?? null;
+      // Stable order: by the fixed customer number stored in the database.
+      const userIds = Array.from(byUser.keys()).sort((a, b) => {
+        const na = numberOf(a) ?? Number.MAX_SAFE_INTEGER;
+        const nb = numberOf(b) ?? Number.MAX_SAFE_INTEGER;
+        return na - nb || a.localeCompare(b);
+      });
+      userIds.forEach((uid) => {
         const items = byUser.get(uid)!;
         const first = items[0];
-        const suffix = userIds.length > 1 ? ` (${idx + 1}/${userIds.length})` : '';
+        const customerNumber = numberOf(uid);
         const effectiveStatus = computeCustomerEffectiveStatus(items);
         result.push({
           key: `${order.id}-${uid}`,
@@ -257,7 +267,10 @@ export default function OrdersScreen() {
           customerName: first.customer_name || 'Cliente',
           customerPhone: first.customer_phone || 'N/A',
           customerEmail: first.customer_email || 'N/A',
-          customerOrderNumber: `${order.order_number}${suffix}`,
+          customerOrderNumber: customerNumber != null
+            ? `Cliente N° ${customerNumber} · ${order.order_number}`
+            : order.order_number,
+          customerNumber,
           items,
           totalValue: items.reduce((s, i) => s + Number(i.final_price || 0), 0),
           effectiveStatus,
@@ -1153,7 +1166,13 @@ export default function OrdersScreen() {
           <ScrollView style={styles.modalContent} showsVerticalScrollIndicator={false}>
             {/* Order Info */}
             <View style={styles.modalSection}>
-              <Text style={styles.modalOrderNumber}>{selectedCustomerOrder?.customerOrderNumber ?? selectedOrder.order_number}</Text>
+              {selectedCustomerOrder?.customerNumber != null && (
+                <View style={styles.customerNumberBadge}>
+                  <Text style={styles.customerNumberBadgeLabel}>CLIENTE N°</Text>
+                  <Text style={styles.customerNumberBadgeValue}>{selectedCustomerOrder.customerNumber}</Text>
+                </View>
+              )}
+              <Text style={styles.modalOrderNumber}>{selectedOrder.order_number}</Text>
               <View style={[styles.statusBadge, { backgroundColor: getStatusColor(selectedOrder.status) + '20' }]}>
                 <IconSymbol 
                   ios_icon_name={getStatusIcon(selectedOrder.status)} 
@@ -1393,8 +1412,14 @@ export default function OrdersScreen() {
       >
         {/* Header */}
         <View style={styles.orderHeader}>
+          {co.customerNumber != null && (
+            <View style={styles.customerNumberBadge}>
+              <Text style={styles.customerNumberBadgeLabel}>CLIENTE N°</Text>
+              <Text style={styles.customerNumberBadgeValue}>{co.customerNumber}</Text>
+            </View>
+          )}
           <View style={styles.orderHeaderLeft}>
-            <Text style={styles.orderNumber}>{co.customerOrderNumber}</Text>
+            <Text style={styles.orderNumber}>{co.order.order_number}</Text>
             <View style={[styles.statusBadge, { backgroundColor: statusColor + '20' }]}>
               <IconSymbol
                 ios_icon_name={statusIcon}
@@ -1470,6 +1495,9 @@ export default function OrdersScreen() {
   const queryDigits = normalizedQuery.replace(/\D/g, '');
   const matchesSearch = (co: CustomerOrder) => {
     if (!normalizedQuery) return true;
+    // Customer number: "12", "#12", "n 12", "n°12", "cliente 12" → exact match.
+    const numberMatch = normalizedQuery.match(/^(?:cliente\s*)?(?:n[°.]?\s*|#\s*)?(\d{1,4})$/);
+    if (numberMatch) return co.customerNumber === Number(numberMatch[1]);
     const terms = normalizedQuery.split(/\s+/).filter(Boolean);
     const haystack = [co.customerName, co.customerEmail, co.customerOrderNumber, co.order.order_number]
       .filter(Boolean)
@@ -1556,7 +1584,7 @@ export default function OrdersScreen() {
             style={styles.searchInput}
             value={searchQuery}
             onChangeText={setSearchQuery}
-            placeholder="Cerca nome, cognome, telefono o n. ordine"
+            placeholder="Cerca N° cliente, nome, telefono o n. ordine"
             placeholderTextColor={colors.textTertiary}
             autoCorrect={false}
             autoCapitalize="none"
@@ -1746,6 +1774,29 @@ const styles = StyleSheet.create({
   orderHeaderLeft: {
     flex: 1,
     gap: 8,
+  },
+  customerNumberBadge: {
+    alignSelf: 'flex-start',
+    alignItems: 'center',
+    minWidth: 64,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 12,
+    backgroundColor: colors.text,
+    marginRight: 12,
+    marginBottom: 8,
+  },
+  customerNumberBadgeLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.5,
+    color: colors.background,
+  },
+  customerNumberBadgeValue: {
+    fontSize: 26,
+    fontWeight: '800',
+    color: colors.background,
+    fontVariant: ['tabular-nums'],
   },
   orderNumber: {
     fontSize: 16,
