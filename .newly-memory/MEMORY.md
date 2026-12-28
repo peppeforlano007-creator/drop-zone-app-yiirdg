@@ -17,4 +17,4 @@
 - [Prodotti ordinati oltre soglia](overfunded-products-count.md): "+€ max" + N prodotti ordinati, card e feed, 2.8.17, non verificato
 - [Drop announcement phases](drop-announcement-phases.md): interesse vs "Si attiva il…", data solo annuncio, 2.8.17, non verificato
 - [N° Cliente fisso](customer-number.md): numero fisso per cliente/ordine, DB live 28/12, UI in prossima release
-- [2.8.18 sim crash](build-2818-sim-crash.md): build 2.8.18 crasha all'avvio su simulatore iOS, 2.8.17 ok; verificare su iPhone/TestFlight
+- [2.8.18 sim crash](build-2818-sim-crash.md): build 2.8.18 crasha all'avvio su simulatore iOS, 2.8.17 ok; verificare su iPhone/TestFlight; 2.8.19 (69/48) apre ok su sim 28/12
